@@ -1,9 +1,10 @@
-use axum::{routing::get, Json, Router};
+use axum::{extract::{Path, State}, http::StatusCode, routing::{get, delete}, Json, Router};
 use serde_json::{json, Value};
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use tracing_subscriber::EnvFilter;
+use uuid::Uuid;
 
-use localhouse_rust_poc::supervisor::ProcessSupervisor;
+use localhouse_rust_poc::supervisor::{ProcessSupervisor, SubmitError};
 
 #[tokio::main]
 async fn main() {
@@ -11,11 +12,11 @@ async fn main() {
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
 
-    let worker = worker_path();
-    let supervisor = ProcessSupervisor::new(worker, 2, 8, Duration::from_secs(30));
+    let supervisor = ProcessSupervisor::new(worker_path(), 2, 8, Duration::from_secs(30));
     let app = Router::new()
         .route("/health", get(|| async { Json(json!({"status":"ok","service":"localhouse-poc"})) }))
         .route("/jobs/demo", axum::routing::post(submit_demo))
+        .route("/jobs/{id}", get(get_job).delete(cancel_job))
         .with_state(supervisor);
 
     let address = SocketAddr::from(([127, 0, 0, 1], 8787));
@@ -28,16 +29,42 @@ async fn main() {
 }
 
 async fn submit_demo(
-    axum::extract::State(supervisor): axum::extract::State<ProcessSupervisor>,
+    State(supervisor): State<ProcessSupervisor>,
     Json(input): Json<Value>,
-) -> Result<Json<Value>, (axum::http::StatusCode, Json<Value>)> {
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
     let duration_ms = input.get("duration_ms").and_then(Value::as_u64).unwrap_or(1_000);
     let steps = input.get("steps").and_then(Value::as_u64).unwrap_or(10).min(u8::MAX as u64) as u8;
-
     match supervisor.submit_demo(duration_ms, steps).await {
         Ok(job) => Ok(Json(json!({"id":job.id,"status":job.status,"progress_percent":job.progress_percent}))),
-        Err(error) => Err((axum::http::StatusCode::BAD_REQUEST, Json(json!({"error":error.to_string()})))),
+        Err(error) => Err(map_error(error)),
     }
+}
+
+async fn get_job(
+    State(supervisor): State<ProcessSupervisor>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let id = Uuid::parse_str(&id).map_err(|_| (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid job id"}))))?;
+    supervisor.get(id).await.map(|job| Json(json!(job)))
+        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({"error":"job not found"}))))
+}
+
+async fn cancel_job(
+    State(supervisor): State<ProcessSupervisor>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, (StatusCode, Json<Value>)> {
+    let id = Uuid::parse_str(&id).map_err(|_| (StatusCode::BAD_REQUEST, Json(json!({"error":"invalid job id"}))))?;
+    supervisor.cancel(id).await.map(|_| StatusCode::ACCEPTED).map_err(map_error)
+}
+
+fn map_error(error: SubmitError) -> (StatusCode, Json<Value>) {
+    let status = match error {
+        SubmitError::NotFound => StatusCode::NOT_FOUND,
+        SubmitError::QueueFull => StatusCode::TOO_MANY_REQUESTS,
+        SubmitError::AlreadyFinished => StatusCode::CONFLICT,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (status, Json(json!({"error":error.to_string()})))
 }
 
 fn worker_path() -> PathBuf {
