@@ -53,7 +53,7 @@ Linux quota setup is best-effort and reports each controller separately. When no
 
 **Timing limitation:** the worker process is spawned and moved into the child-tree cgroup before LocalHouse writes the limit files. This leaves a small interval in which the process may run before all limits are active. A production-grade design should configure resource controls before resuming/allowing worker execution, or use a launcher/guardian that can create the cgroup and set limits before exec.
 
-Windows Job Object resource limits and macOS best-effort controls remain future work. The POC must report them as unsupported rather than treating process count or concurrency controls as CPU/RAM quotas.
+POC-P3.1 now adds Windows nested Job Object limits and macOS RLIMIT_CPU. See docs/POC_P3_1_REPORT.md for exact semantics and remaining limitations. Windows nested-job assignment may be unavailable under restrictive host jobs; macOS RLIMIT_CPU is a cumulative CPU-time budget, not a throughput cap.
 
 ## Lifecycle
 
@@ -74,7 +74,8 @@ On Linux, startup enables child-subreaper behavior and sweeps stale child-tree c
 - Unix process-group escape limitations from POC-P2 remain when Linux cgroup fallback is used.
 - Shutdown deadline currently returns an error but does not implement a second hard-kill escalation policy after deadline.
 - Linux cgroup writes are post-spawn and depend on host delegation, enabled controllers, permissions, and namespace visibility.
-- Windows and macOS per-job CPU/RAM hard quotas are not implemented.
+- macOS aggregate memory and process-count quotas are not implemented; RLIMIT_CPU is a cumulative CPU-time budget rather than a CPU throughput cap.
+- Windows native Job Object setup may fail when the host restricts nested jobs; the job report must be checked.
 - Stress tests cover 2 MiB stdout/stderr streams, not sustained multi-gigabyte output or many concurrent users.
 - Rustfmt remains non-blocking in CI and must be normalized before release.
 
@@ -84,8 +85,8 @@ GitHub Actions is the source of truth for compile, Clippy, and integration tests
 
 ## Next hardening candidates
 
-1. Apply Linux cgroup controller limits before the worker is resumed or able to run.
-2. Add Windows Job Object CPU/memory/process limits and macOS capability-aware best-effort limits.
+1. Add a production-required enforcement mode that refuses to release work unless mandatory native limits are active.
+2. Add OS-specific resource-exhaustion tests for actual CPU, memory, and process-count enforcement.
 3. Add an independent supervisor guardian/recovery design for abrupt owner death.
 4. Add stress tests for huge output, queue saturation, concurrent shutdown, and shutdown deadline expiry.
 5. Normalize rustfmt and make format validation blocking.
