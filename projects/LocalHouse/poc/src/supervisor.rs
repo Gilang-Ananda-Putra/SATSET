@@ -484,7 +484,7 @@ impl ProcessSupervisor {
         if let Some(mut stdin) = child.stdin.take() {
             if let Err(error) = stdin.write_all(b"R").await {
                 tracing::warn!(%error, %id, "failed to release worker after resource setup");
-                let _ = tree.kill(&mut child);
+                let _ = tree.close(&mut child).await;
                 self.update(
                     id,
                     Some(JobStatus::Failed),
