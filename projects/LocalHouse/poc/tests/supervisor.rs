@@ -164,7 +164,7 @@ async fn rejects_when_outstanding_capacity_is_full() {
     let _job = supervisor.submit_demo(3_000, 10).await.unwrap();
     let result = supervisor.submit_demo(3_000, 10).await;
 
-    assert_eq!(result, Err(SubmitError::QueueFull));
+    assert!(matches!(result, Err(SubmitError::QueueFull)));
 }
 
 #[tokio::test]
@@ -191,12 +191,12 @@ async fn validates_demo_parameters() {
         Duration::from_secs(3),
     );
 
-    assert_eq!(
+    assert!(matches!(
         supervisor.submit_demo(99, 10).await,
         Err(SubmitError::InvalidDuration)
-    );
-    assert_eq!(
+    ));
+    assert!(matches!(
         supervisor.submit_demo(100, 0).await,
         Err(SubmitError::InvalidSteps)
-    );
+    ));
 }
