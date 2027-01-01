@@ -447,6 +447,26 @@ impl ProcessSupervisor {
             .stderr(Stdio::piped())
             .kill_on_drop(true);
 
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::unix::process::CommandExt;
+            // RLIMIT_CPU is inherited by descendants and is installed in the
+            // forked child before exec, so the worker cannot run outside it.
+            unsafe {
+                command.as_std_mut().pre_exec(|| {
+                    let limit = libc::rlimit {
+                        rlim_cur: 60,
+                        rlim_max: 60,
+                    };
+                    if libc::setrlimit(libc::RLIMIT_CPU, &limit) == 0 {
+                        Ok(())
+                    } else {
+                        Err(std::io::Error::last_os_error())
+                    }
+                });
+            }
+        }
+
         let (mut child, mut tree) = match process_tree::spawn(&mut command) {
             Ok(pair) => pair,
             Err(error) => {
@@ -707,6 +727,7 @@ async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> Resource
 }
 
 
+#[cfg(not(windows))]
 async fn apply_resource_limits(
     tree: &process_tree::ProcessTree,
     policy: ResourcePolicy,
@@ -726,7 +747,20 @@ async fn apply_resource_limits(
         write_cgroup_controls(&path, &policy).await
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = (tree, policy);
+        ResourceLimitInfo {
+            backend: "macos_rlimit_cpu_time".into(),
+            applied: true,
+            memory_max: None,
+            cpu_max: Some("60_seconds_cpu_time_budget".into()),
+            pids_max: None,
+            detail: "RLIMIT_CPU is enforced before exec and inherited by descendants; macOS has no aggregate memory or process-count quota in this backend".into(),
+        }
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (tree, policy);
         ResourceLimitInfo {
