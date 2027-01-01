@@ -8,7 +8,7 @@ use std::{
 };
 
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
     sync::{Mutex, Notify, Semaphore, oneshot},
 };
@@ -439,22 +439,39 @@ impl ProcessSupervisor {
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout);
                 let mut line = Vec::with_capacity(256);
+                let mut discarding = false;
                 loop {
-                    line.clear();
-                    match reader.read_until(b'\\n', &mut line).await {
-                        Ok(0) | Err(_) => break,
-                        Ok(_) if line.len() > stdout_limit => continue,
-                        Ok(_) => {
-                            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line) {
-                                let mut state = inner.lock().await;
-                                if let Some(job) = state.jobs.get_mut(&id) {
-                                    if let Some(progress) = value.get("progress_percent").and_then(|v| v.as_u64()) {
-                                        job.record.progress_percent = progress.min(100) as u8;
-                                    }
-                                    if let Some(message) = value.get("message").and_then(|v| v.as_str()) {
-                                        job.record.message = message.to_owned();
+                    match reader.fill_buf().await {
+                        Ok([]) | Err(_) => break,
+                        Ok(chunk) => {
+                            let consumed = chunk.iter().position(|byte| *byte == b'\\n')
+                                .map_or(chunk.len(), |position| position + 1);
+                            let ended = chunk.get(consumed.saturating_sub(1)) == Some(&b'\\n');
+                            if !discarding {
+                                if line.len().saturating_add(consumed) > stdout_limit {
+                                    line.clear();
+                                    discarding = true;
+                                } else {
+                                    line.extend_from_slice(&chunk[..consumed]);
+                                }
+                            }
+                            reader.consume(consumed);
+                            if ended {
+                                if !discarding
+                                    && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line)
+                                {
+                                    let mut state = inner.lock().await;
+                                    if let Some(job) = state.jobs.get_mut(&id) {
+                                        if let Some(progress) = value.get("progress_percent").and_then(|v| v.as_u64()) {
+                                            job.record.progress_percent = progress.min(100) as u8;
+                                        }
+                                        if let Some(message) = value.get("message").and_then(|v| v.as_str()) {
+                                            job.record.message = message.to_owned();
+                                        }
                                     }
                                 }
+                                line.clear();
+                                discarding = false;
                             }
                         }
                     }
