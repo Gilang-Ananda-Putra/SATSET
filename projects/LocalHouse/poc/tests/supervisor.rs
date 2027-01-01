@@ -266,3 +266,28 @@ async fn resource_policy_exposes_bounded_defaults() {
     assert_eq!(policy.max_progress_line_bytes, 16 * 1024);
     assert_eq!(policy.max_stderr_bytes, 256 * 1024);
 }
+
+
+#[tokio::test]
+async fn output_floods_do_not_deadlock_and_stderr_excerpt_is_bounded() {
+    use localhouse_rust_poc::supervisor::MAX_STDERR_BYTES;
+
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        1,
+        1,
+        Duration::from_secs(10),
+    );
+
+    let job = supervisor
+        .submit_output_flood(2 * 1024 * 1024, 2 * 1024 * 1024)
+        .await
+        .unwrap();
+
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+    assert_eq!(finished.status, JobStatus::Completed);
+    let excerpt = finished.stderr_excerpt.expect("stderr excerpt should be present");
+    assert_eq!(excerpt.len(), MAX_STDERR_BYTES);
+    assert!(excerpt.bytes().all(|byte| byte == b'E'));
+    assert_eq!(finished.progress_percent, 100);
+}
