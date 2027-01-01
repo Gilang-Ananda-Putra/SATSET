@@ -200,3 +200,53 @@ async fn validates_demo_parameters() {
         Err(SubmitError::InvalidSteps)
     ));
 }
+
+
+#[tokio::test]
+async fn graceful_shutdown_cancels_jobs_and_rejects_new_work() {
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        1,
+        2,
+        Duration::from_secs(20),
+    );
+
+    let job = supervisor.submit_demo(10_000, 10).await.unwrap();
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if supervisor.get(job.id).await.is_some_and(|r| r.status == JobStatus::Running) {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await.expect("job should start");
+
+    supervisor.shutdown(Duration::from_secs(5)).await.unwrap();
+
+    let finished = supervisor.get(job.id).await.unwrap();
+    assert_eq!(finished.status, JobStatus::Cancelled);
+    assert_eq!(supervisor.outstanding_jobs().await, 0);
+    assert!(supervisor.is_shutting_down());
+    assert!(matches!(
+        supervisor.submit_demo(100, 1).await,
+        Err(SubmitError::ShuttingDown)
+    ));
+}
+
+#[tokio::test]
+async fn shutdown_drains_queued_jobs_too() {
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        1,
+        2,
+        Duration::from_secs(20),
+    );
+    let first = supervisor.submit_demo(10_000, 10).await.unwrap();
+    let second = supervisor.submit_demo(10_000, 10).await.unwrap();
+
+    supervisor.shutdown(Duration::from_secs(5)).await.unwrap();
+
+    assert!(supervisor.get(first.id).await.unwrap().status.is_terminal());
+    assert!(supervisor.get(second.id).await.unwrap().status.is_terminal());
+    assert_eq!(supervisor.outstanding_jobs().await, 0);
+}
