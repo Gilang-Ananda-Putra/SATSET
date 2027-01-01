@@ -632,6 +632,7 @@ impl ProcessSupervisor {
 }
 
 
+#[cfg(any(target_os = "linux", test))]
 async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> ResourceLimitInfo {
     let memory = policy.job_memory_max_bytes.to_string();
     let cpu = policy.job_cpu_quota.clone();
@@ -732,6 +733,8 @@ mod resource_control_tests {
         let path = fixture_dir("cgroup-partial");
         fs::create_dir_all(&path).unwrap();
         fs::write(path.join("memory.max"), b"").unwrap();
+        fs::create_dir(path.join("cpu.max")).unwrap();
+        fs::create_dir(path.join("pids.max")).unwrap();
 
         let info = write_cgroup_controls(&path, &ResourcePolicy::default()).await;
 
