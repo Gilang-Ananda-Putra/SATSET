@@ -18,10 +18,10 @@ async fn wait_for_spawned_message(
 ) -> localhouse_rust_poc::supervisor::JobRecord {
     timeout(Duration::from_secs(5), async {
         loop {
-            if let Some(record) = supervisor.get(id).await {
-                if record.message == "Grandchild spawned" {
-                    return record;
-                }
+            if let Some(record) = supervisor.get(id).await
+                && record.message == "Grandchild spawned"
+            {
+                return record;
             }
             sleep(Duration::from_millis(20)).await;
         }
@@ -36,10 +36,10 @@ async fn wait_for_terminal(
 ) -> localhouse_rust_poc::supervisor::JobRecord {
     timeout(Duration::from_secs(8), async {
         loop {
-            if let Some(record) = supervisor.get(id).await {
-                if record.status.is_terminal() {
-                    return record;
-                }
+            if let Some(record) = supervisor.get(id).await
+                && record.status.is_terminal()
+            {
+                return record;
             }
             sleep(Duration::from_millis(20)).await;
         }
