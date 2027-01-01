@@ -124,6 +124,7 @@ fn map_error(error: SubmitError) -> (StatusCode, Json<Value>) {
         SubmitError::NotFound => StatusCode::NOT_FOUND,
         SubmitError::QueueFull => StatusCode::TOO_MANY_REQUESTS,
         SubmitError::AlreadyFinished => StatusCode::CONFLICT,
+        SubmitError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
         _ => StatusCode::BAD_REQUEST,
     };
     (status, Json(json!({"error": error.to_string()})))
