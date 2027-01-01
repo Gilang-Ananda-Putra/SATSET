@@ -250,3 +250,19 @@ async fn shutdown_drains_queued_jobs_too() {
     assert!(supervisor.get(second.id).await.unwrap().status.is_terminal());
     assert_eq!(supervisor.outstanding_jobs().await, 0);
 }
+
+
+#[tokio::test]
+async fn resource_policy_exposes_bounded_defaults() {
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        3,
+        4,
+        Duration::from_secs(5),
+    );
+    let policy = supervisor.resource_policy();
+    assert_eq!(policy.max_concurrent_jobs, 3);
+    assert_eq!(policy.max_outstanding_jobs, 7);
+    assert_eq!(policy.max_progress_line_bytes, 16 * 1024);
+    assert_eq!(policy.max_stderr_bytes, 256 * 1024);
+}
