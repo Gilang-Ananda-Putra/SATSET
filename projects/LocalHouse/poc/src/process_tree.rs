@@ -8,7 +8,7 @@ use std::{io, time::Duration};
 
 use tokio::process::{Child, Command};
 
-pub use child_tree::{Backend, Containment, Escapes, TreeState};
+pub use child_tree::{Backend, Containment, Escapes, Options, TreeState};
 
 /// Maximum time to wait for a killed process tree to settle.
 pub const TREE_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -17,9 +17,7 @@ pub const TREE_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 pub type ProcessTree = child_tree::tokio::Tree;
 
 /// Spawn a command as a contained process tree.
-///
-/// This fails closed when the operating system cannot establish the selected
-/// containment mechanism. It does not fall back to killing only the root.
 pub fn spawn(command: &mut Command) -> io::Result<(Child, ProcessTree)> {
-    child_tree::tokio::spawn(command)
+    let options = Options::new().drain_limit(TREE_DRAIN_TIMEOUT);
+    child_tree::tokio::spawn_with(command, &options)
 }
