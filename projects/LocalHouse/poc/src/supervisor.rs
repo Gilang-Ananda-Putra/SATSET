@@ -440,11 +440,7 @@ impl ProcessSupervisor {
                 let mut reader = BufReader::new(stdout);
                 let mut line = Vec::with_capacity(256);
                 let mut discarding = false;
-                loop {
-                    let byte = match reader.read_u8().await {
-                        Ok(byte) => byte,
-                        Err(_) => break,
-                    };
+                while let Ok(byte) = reader.read_u8().await {
                     if !discarding {
                         if line.len() >= stdout_limit {
                             line.clear();
