@@ -22,7 +22,7 @@ pub const DEFAULT_JOB_MEMORY_MAX_BYTES: u64 = 1024 * 1024 * 1024;
 pub const DEFAULT_JOB_CPU_QUOTA: &str = "200000 100000";
 pub const DEFAULT_JOB_PIDS_MAX: u32 = 64;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourcePolicy {
     pub max_progress_line_bytes: usize,
     pub max_stderr_bytes: usize,
@@ -323,7 +323,7 @@ impl ProcessSupervisor {
     }
 
     pub fn resource_policy(&self) -> ResourcePolicy {
-        self.policy
+        self.policy.clone()
     }
 
     pub fn is_shutting_down(&self) -> bool {
