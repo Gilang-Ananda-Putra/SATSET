@@ -775,54 +775,6 @@ async fn apply_resource_limits(
 }
 
 
-#[cfg(test)]
-mod resource_control_tests {
-    use super::*;
-    use std::{fs, path::PathBuf};
-
-    fn fixture_dir(label: &str) -> PathBuf {
-        std::env::temp_dir().join(format!("localhouse-{label}-{}", Uuid::new_v4()))
-    }
-
-    #[tokio::test]
-    async fn cgroup_controls_are_written_when_all_controller_files_exist() {
-        let path = fixture_dir("cgroup-complete");
-        fs::create_dir_all(&path).unwrap();
-        for name in ["memory.max", "cpu.max", "pids.max"] {
-            fs::write(path.join(name), b"").unwrap();
-        }
-
-        let policy = ResourcePolicy::default();
-        let info = write_cgroup_controls(&path, &policy).await;
-
-        assert!(info.applied, "{}", info.detail);
-        assert_eq!(fs::read_to_string(path.join("memory.max")).unwrap(), "1073741824");
-        assert_eq!(fs::read_to_string(path.join("cpu.max")).unwrap(), "200000 100000");
-        assert_eq!(fs::read_to_string(path.join("pids.max")).unwrap(), "64");
-        let _ = fs::remove_dir_all(path);
-    }
-
-    #[tokio::test]
-    async fn cgroup_controls_report_partial_failure_when_controller_is_missing() {
-        let path = fixture_dir("cgroup-partial");
-        fs::create_dir_all(&path).unwrap();
-        fs::write(path.join("memory.max"), b"").unwrap();
-        fs::create_dir(path.join("cpu.max")).unwrap();
-        fs::create_dir(path.join("pids.max")).unwrap();
-
-        let info = write_cgroup_controls(&path, &ResourcePolicy::default()).await;
-
-        assert!(!info.applied);
-        assert!(info.memory_max.is_some());
-        assert!(info.cpu_max.is_none());
-        assert!(info.pids_max.is_none());
-        assert!(info.detail.contains("cpu.max"));
-        assert!(info.detail.contains("pids.max"));
-        let _ = fs::remove_dir_all(path);
-    }
-}
-
-
 #[cfg(windows)]
 fn apply_windows_job_limits(
     child: &tokio::process::Child,
@@ -860,14 +812,17 @@ fn apply_windows_job_limits(
         );
     }
     let job = unsafe { OwnedHandle::from_raw_handle(raw_job as _) };
-    let mut extended = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    extended.BasicLimitInformation = JOBOBJECT_BASIC_LIMIT_INFORMATION::default();
-    extended.BasicLimitInformation.LimitFlags =
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            | JOB_OBJECT_LIMIT_JOB_MEMORY
-            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
-    extended.BasicLimitInformation.ActiveProcessLimit = policy.job_pids_max;
-    extended.JobMemoryLimit = policy.job_memory_max_bytes.min(usize::MAX as u64) as usize;
+    let extended = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
+            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | JOB_OBJECT_LIMIT_JOB_MEMORY
+                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            ActiveProcessLimit: policy.job_pids_max,
+            ..Default::default()
+        },
+        JobMemoryLimit: policy.job_memory_max_bytes.min(usize::MAX as u64) as usize,
+        ..Default::default()
+    };
 
     let extended_ok = unsafe {
         SetInformationJobObject(
@@ -891,9 +846,10 @@ fn apply_windows_job_limits(
         );
     }
 
-    let mut cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
-    cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
-    cpu.Anonymous = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: 5_000 };
+    let cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
+        ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+        Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: 5_000 },
+    };
     let cpu_ok = unsafe {
         SetInformationJobObject(
             job.as_raw_handle() as HANDLE,
@@ -958,4 +914,52 @@ fn apply_windows_job_limits(
         },
         Some(job),
     )
+}
+
+
+#[cfg(test)]
+mod resource_control_tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    fn fixture_dir(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("localhouse-{label}-{}", Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn cgroup_controls_are_written_when_all_controller_files_exist() {
+        let path = fixture_dir("cgroup-complete");
+        fs::create_dir_all(&path).unwrap();
+        for name in ["memory.max", "cpu.max", "pids.max"] {
+            fs::write(path.join(name), b"").unwrap();
+        }
+
+        let policy = ResourcePolicy::default();
+        let info = write_cgroup_controls(&path, &policy).await;
+
+        assert!(info.applied, "{}", info.detail);
+        assert_eq!(fs::read_to_string(path.join("memory.max")).unwrap(), "1073741824");
+        assert_eq!(fs::read_to_string(path.join("cpu.max")).unwrap(), "200000 100000");
+        assert_eq!(fs::read_to_string(path.join("pids.max")).unwrap(), "64");
+        let _ = fs::remove_dir_all(path);
+    }
+
+    #[tokio::test]
+    async fn cgroup_controls_report_partial_failure_when_controller_is_missing() {
+        let path = fixture_dir("cgroup-partial");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("memory.max"), b"").unwrap();
+        fs::create_dir(path.join("cpu.max")).unwrap();
+        fs::create_dir(path.join("pids.max")).unwrap();
+
+        let info = write_cgroup_controls(&path, &ResourcePolicy::default()).await;
+
+        assert!(!info.applied);
+        assert!(info.memory_max.is_some());
+        assert!(info.cpu_max.is_none());
+        assert!(info.pids_max.is_none());
+        assert!(info.detail.contains("cpu.max"));
+        assert!(info.detail.contains("pids.max"));
+        let _ = fs::remove_dir_all(path);
+    }
 }
