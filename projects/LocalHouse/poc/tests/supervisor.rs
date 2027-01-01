@@ -12,6 +12,24 @@ fn marker_path(label: &str) -> PathBuf {
     std::env::temp_dir().join(format!("localhouse-p2-{label}-{}.marker", Uuid::new_v4()))
 }
 
+async fn wait_for_spawned_message(
+    supervisor: &ProcessSupervisor,
+    id: Uuid,
+) -> localhouse_rust_poc::supervisor::JobRecord {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(record) = supervisor.get(id).await {
+                if record.message == "Grandchild spawned" {
+                    return record;
+                }
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("worker should confirm that its grandchild was spawned")
+}
+
 async fn wait_for_terminal(
     supervisor: &ProcessSupervisor,
     id: Uuid,
@@ -78,7 +96,7 @@ async fn cancellation_terminates_grandchild_before_it_can_write() {
         .await
         .unwrap();
 
-    sleep(Duration::from_millis(250)).await;
+    wait_for_spawned_message(&supervisor, job.id).await;
     supervisor.cancel(job.id).await.unwrap();
 
     let finished = wait_for_terminal(&supervisor, job.id).await;
@@ -103,6 +121,7 @@ async fn timeout_terminates_grandchild_before_it_can_write() {
         .await
         .unwrap();
 
+    wait_for_spawned_message(&supervisor, job.id).await;
     let finished = wait_for_terminal(&supervisor, job.id).await;
     assert_eq!(finished.status, JobStatus::TimedOut);
     assert!(finished.containment.is_some());
