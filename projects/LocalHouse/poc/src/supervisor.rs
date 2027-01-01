@@ -18,6 +18,9 @@ use crate::process_tree::{self, Backend, Escapes};
 
 pub const MAX_PROGRESS_LINE_BYTES: usize = 16 * 1024;
 pub const MAX_STDERR_BYTES: usize = 256 * 1024;
+pub const DEFAULT_JOB_MEMORY_MAX_BYTES: u64 = 1024 * 1024 * 1024;
+pub const DEFAULT_JOB_CPU_QUOTA: &str = "200000 100000";
+pub const DEFAULT_JOB_PIDS_MAX: u32 = 64;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct ResourcePolicy {
@@ -25,6 +28,9 @@ pub struct ResourcePolicy {
     pub max_stderr_bytes: usize,
     pub max_concurrent_jobs: usize,
     pub max_outstanding_jobs: usize,
+    pub job_memory_max_bytes: u64,
+    pub job_cpu_quota: &'static str,
+    pub job_pids_max: u32,
 }
 
 impl Default for ResourcePolicy {
@@ -34,6 +40,9 @@ impl Default for ResourcePolicy {
             max_stderr_bytes: MAX_STDERR_BYTES,
             max_concurrent_jobs: 2,
             max_outstanding_jobs: 10,
+            job_memory_max_bytes: DEFAULT_JOB_MEMORY_MAX_BYTES,
+            job_cpu_quota: DEFAULT_JOB_CPU_QUOTA,
+            job_pids_max: DEFAULT_JOB_PIDS_MAX,
         }
     }
 }
@@ -90,6 +99,16 @@ impl From<child_tree::Containment> for ContainmentInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResourceLimitInfo {
+    pub backend: String,
+    pub applied: bool,
+    pub memory_max: Option<String>,
+    pub cpu_max: Option<String>,
+    pub pids_max: Option<String>,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JobRecord {
     pub id: Uuid,
     pub status: JobStatus,
@@ -98,6 +117,7 @@ pub struct JobRecord {
     pub exit_code: Option<i32>,
     pub containment: Option<ContainmentInfo>,
     pub stderr_excerpt: Option<String>,
+    pub resource_limits: Option<ResourceLimitInfo>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -260,6 +280,7 @@ impl ProcessSupervisor {
                         exit_code: None,
                         containment: None,
                         stderr_excerpt: None,
+                        resource_limits: None,
                     },
                     cancel: Some(cancel_tx),
                 },
@@ -440,6 +461,7 @@ impl ProcessSupervisor {
         };
 
         let containment = ContainmentInfo::from(tree.containment());
+        let resource_limits = apply_resource_limits(&tree, self.policy).await;
         self.update(
             id,
             None,
@@ -449,6 +471,9 @@ impl ProcessSupervisor {
             Some(containment.clone()),
         )
         .await;
+        if let Some(job) = self.inner.lock().await.jobs.get_mut(&id) {
+            job.record.resource_limits = Some(resource_limits);
+        }
 
         let stdout_limit = self.policy.max_progress_line_bytes;
         let stdout_task = child.stdout.take().map(|stdout| {
@@ -603,5 +628,68 @@ impl ProcessSupervisor {
         .await;
 
         drop(permit);
+    }
+}
+
+async fn apply_resource_limits(
+    tree: &process_tree::ProcessTree,
+    policy: ResourcePolicy,
+) -> ResourceLimitInfo {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(path) = tree.cgroup_path().map(std::path::Path::to_path_buf) else {
+            return ResourceLimitInfo {
+                backend: "process_group_fallback".into(),
+                applied: false,
+                memory_max: None,
+                cpu_max: None,
+                pids_max: None,
+                detail: "No delegated cgroup v2 is available; OS hard limits were not applied".into(),
+            };
+        };
+
+        let memory = policy.job_memory_max_bytes.to_string();
+        let cpu = policy.job_cpu_quota.to_string();
+        let pids = policy.job_pids_max.to_string();
+
+        let memory_result = tokio::fs::write(path.join("memory.max"), memory.as_bytes()).await;
+        let cpu_result = tokio::fs::write(path.join("cpu.max"), cpu.as_bytes()).await;
+        let pids_result = tokio::fs::write(path.join("pids.max"), pids.as_bytes()).await;
+
+        let mut applied = Vec::new();
+        let mut failed = Vec::new();
+        if memory_result.is_ok() { applied.push("memory.max"); } else { failed.push("memory.max"); }
+        if cpu_result.is_ok() { applied.push("cpu.max"); } else { failed.push("cpu.max"); }
+        if pids_result.is_ok() { applied.push("pids.max"); } else { failed.push("pids.max"); }
+
+        ResourceLimitInfo {
+            backend: "linux_cgroup_v2".into(),
+            applied: failed.is_empty(),
+            memory_max: memory_result.ok().map(|_| memory),
+            cpu_max: cpu_result.ok().map(|_| cpu),
+            pids_max: pids_result.ok().map(|_| pids),
+            detail: if failed.is_empty() {
+                format!("Applied cgroup controls: {}", applied.join(", "))
+            } else {
+                format!(
+                    "Partial cgroup controls. Applied: {}; unavailable/denied: {}",
+                    applied.join(", "),
+                    failed.join(", ")
+                )
+            },
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (tree, policy);
+        ResourceLimitInfo {
+            backend: "unsupported_on_this_poc_platform".into(),
+            applied: false,
+            memory_max: None,
+            cpu_max: None,
+            pids_max: None,
+            detail: "Hard per-job CPU/RAM/process quotas are not implemented for this platform".into(),
+        }
     }
 }
