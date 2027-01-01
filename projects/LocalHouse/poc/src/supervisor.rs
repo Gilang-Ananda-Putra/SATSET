@@ -97,6 +97,7 @@ pub struct JobRecord {
     pub message: String,
     pub exit_code: Option<i32>,
     pub containment: Option<ContainmentInfo>,
+    pub stderr_excerpt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -243,6 +244,7 @@ impl ProcessSupervisor {
                         message: "Queued".into(),
                         exit_code: None,
                         containment: None,
+                        stderr_excerpt: None,
                     },
                     cancel: Some(cancel_tx),
                 },
@@ -475,20 +477,19 @@ impl ProcessSupervisor {
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr);
                 let mut buffer = [0_u8; 4096];
-                let mut total = 0_usize;
+                let mut excerpt = Vec::with_capacity(stderr_limit.min(4096));
                 loop {
                     match reader.read(&mut buffer).await {
                         Ok(0) | Err(_) => break,
                         Ok(read) => {
-                            total = total.saturating_add(read);
-                            if total > stderr_limit {
-                                // Continue draining to avoid blocking the child, but
-                                // never retain unbounded stderr in memory.
-                                total = stderr_limit;
-                            }
+                            let remaining = stderr_limit.saturating_sub(excerpt.len());
+                            let keep = remaining.min(read);
+                            excerpt.extend_from_slice(&buffer[..keep]);
+                            // Always drain the pipe, but retain only the bounded prefix.
                         }
                     }
                 }
+                String::from_utf8_lossy(&excerpt).into_owned()
             })
         });
 
@@ -543,8 +544,16 @@ impl ProcessSupervisor {
         if let Some(task) = stdout_task {
             let _ = task.await;
         }
-        if let Some(task) = stderr_task {
-            let _ = task.await;
+        let stderr_excerpt = if let Some(task) = stderr_task {
+            task.await.ok()
+        } else {
+            None
+        };
+
+        if let Some(excerpt) = stderr_excerpt {
+            if let Some(job) = self.inner.lock().await.jobs.get_mut(&id) {
+                job.record.stderr_excerpt = Some(excerpt);
+            }
         }
 
         self.update(
