@@ -916,7 +916,7 @@ fn apply_windows_job_limits(
         );
     }
 
-    let process = child.as_raw_handle() as HANDLE;
+    let process = child.raw_handle() as HANDLE;
     let assigned = unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0 };
     if !assigned {
         return (
