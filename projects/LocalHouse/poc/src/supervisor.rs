@@ -465,6 +465,10 @@ impl ProcessSupervisor {
         };
 
         let containment = ContainmentInfo::from(tree.containment());
+        #[cfg(windows)]
+        let (resource_limits, _windows_job_guard) =
+            apply_windows_job_limits(&child, &self.policy);
+        #[cfg(not(windows))]
         let resource_limits = apply_resource_limits(&tree, self.policy.clone()).await;
         self.update(
             id,
@@ -782,4 +786,130 @@ mod resource_control_tests {
         assert!(info.detail.contains("pids.max"));
         let _ = fs::remove_dir_all(path);
     }
+}
+
+
+#[cfg(windows)]
+fn apply_windows_job_limits(
+    child: &tokio::process::Child,
+    policy: &ResourcePolicy,
+) -> (ResourceLimitInfo, Option<std::os::windows::io::OwnedHandle>) {
+    use std::{
+        mem::size_of,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        System::JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
+            JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
+            JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
+            JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JobObjectCpuRateControlInformation,
+            JobObjectExtendedLimitInformation,
+        },
+    };
+
+    let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+    if raw_job.is_null() {
+        return (
+            ResourceLimitInfo {
+                backend: "windows_job_object".into(),
+                applied: false,
+                memory_max: None,
+                cpu_max: None,
+                pids_max: None,
+                detail: format!("CreateJobObjectW failed: {}", std::io::Error::last_os_error()),
+            },
+            None,
+        );
+    }
+    let job = unsafe { OwnedHandle::from_raw_handle(raw_job as _) };
+    let mut extended = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    extended.BasicLimitInformation = JOBOBJECT_BASIC_LIMIT_INFORMATION::default();
+    extended.BasicLimitInformation.LimitFlags =
+        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            | JOB_OBJECT_LIMIT_JOB_MEMORY
+            | JOB_OBJECT_LIMIT_ACTIVE_PROCESS;
+    extended.BasicLimitInformation.ActiveProcessLimit = policy.job_pids_max;
+    extended.JobMemoryLimit = policy.job_memory_max_bytes.min(usize::MAX as u64) as usize;
+
+    let extended_ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle() as HANDLE,
+            JobObjectExtendedLimitInformation,
+            (&extended as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) != 0
+    };
+    if !extended_ok {
+        return (
+            ResourceLimitInfo {
+                backend: "windows_job_object".into(),
+                applied: false,
+                memory_max: None,
+                cpu_max: None,
+                pids_max: None,
+                detail: format!("SetInformationJobObject(extended limits) failed: {}", std::io::Error::last_os_error()),
+            },
+            None,
+        );
+    }
+
+    let mut cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION::default();
+    cpu.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+    cpu.Anonymous = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: 5_000 };
+    let cpu_ok = unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle() as HANDLE,
+            JobObjectCpuRateControlInformation,
+            (&cpu as *const JOBOBJECT_CPU_RATE_CONTROL_INFORMATION).cast(),
+            size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
+        ) != 0
+    };
+    if !cpu_ok {
+        return (
+            ResourceLimitInfo {
+                backend: "windows_job_object".into(),
+                applied: false,
+                memory_max: Some(policy.job_memory_max_bytes.to_string()),
+                cpu_max: None,
+                pids_max: Some(policy.job_pids_max.to_string()),
+                detail: format!("CPU hard-cap setup failed: {}", std::io::Error::last_os_error()),
+            },
+            None,
+        );
+    }
+
+    let process = child.as_raw_handle() as HANDLE;
+    let assigned = unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0 };
+    if !assigned {
+        return (
+            ResourceLimitInfo {
+                backend: "windows_job_object".into(),
+                applied: false,
+                memory_max: None,
+                cpu_max: None,
+                pids_max: None,
+                detail: format!(
+                    "AssignProcessToJobObject failed (nested jobs may be restricted): {}",
+                    std::io::Error::last_os_error()
+                ),
+            },
+            None,
+        );
+    }
+
+    (
+        ResourceLimitInfo {
+            backend: "windows_job_object".into(),
+            applied: true,
+            memory_max: Some(policy.job_memory_max_bytes.to_string()),
+            cpu_max: Some("hard_cap_50_percent_of_system_cpu".into()),
+            pids_max: Some(policy.job_pids_max.to_string()),
+            detail: "Windows Job Object limits applied before worker release: 1 GiB job commit, 50% CPU hard cap, 64 active processes".into(),
+        },
+        Some(job),
+    )
 }
