@@ -16,8 +16,6 @@ use uuid::Uuid;
 
 use crate::process_tree::{self, Backend, Escapes};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub const MAX_PROGRESS_LINE_BYTES: usize = 16 * 1024;
 pub const MAX_STDERR_BYTES: usize = 256 * 1024;
 
@@ -40,6 +38,8 @@ impl Default for ResourcePolicy {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum JobStatus {
     Queued,
     Running,
@@ -136,7 +136,8 @@ pub struct ProcessSupervisor {
     inner: Arc<Mutex<Inner>>,
     shutting_down: Arc<AtomicBool>,
     changed: Arc<Notify>,
-    policy: ResourcePolicy,}
+    policy: ResourcePolicy,
+}
 
 enum WaitOutcome {
     Cancelled,
