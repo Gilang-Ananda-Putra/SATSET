@@ -442,39 +442,34 @@ impl ProcessSupervisor {
                 let mut line = Vec::with_capacity(256);
                 let mut discarding = false;
                 loop {
-                    match reader.fill_buf().await {
-                        Ok([]) | Err(_) => break,
-                        Ok(chunk) => {
-                            let consumed = chunk.iter().position(|byte| *byte == b'\\n')
-                                .map_or(chunk.len(), |position| position + 1);
-                            let ended = chunk.get(consumed.saturating_sub(1)) == Some(&b'\\n');
-                            if !discarding {
-                                if line.len().saturating_add(consumed) > stdout_limit {
-                                    line.clear();
-                                    discarding = true;
-                                } else {
-                                    line.extend_from_slice(&chunk[..consumed]);
+                    let byte = match reader.read_u8().await {
+                        Ok(byte) => byte,
+                        Err(_) => break,
+                    };
+                    if !discarding {
+                        if line.len() >= stdout_limit {
+                            line.clear();
+                            discarding = true;
+                        } else {
+                            line.push(byte);
+                        }
+                    }
+                    if byte == b'\\n' {
+                        if !discarding
+                            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line)
+                        {
+                            let mut state = inner.lock().await;
+                            if let Some(job) = state.jobs.get_mut(&id) {
+                                if let Some(progress) = value.get("progress_percent").and_then(|v| v.as_u64()) {
+                                    job.record.progress_percent = progress.min(100) as u8;
                                 }
-                            }
-                            reader.consume(consumed);
-                            if ended {
-                                if !discarding
-                                    && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line)
-                                {
-                                    let mut state = inner.lock().await;
-                                    if let Some(job) = state.jobs.get_mut(&id) {
-                                        if let Some(progress) = value.get("progress_percent").and_then(|v| v.as_u64()) {
-                                            job.record.progress_percent = progress.min(100) as u8;
-                                        }
-                                        if let Some(message) = value.get("message").and_then(|v| v.as_str()) {
-                                            job.record.message = message.to_owned();
-                                        }
-                                    }
+                                if let Some(message) = value.get("message").and_then(|v| v.as_str()) {
+                                    job.record.message = message.to_owned();
                                 }
-                                line.clear();
-                                discarding = false;
                             }
                         }
+                        line.clear();
+                        discarding = false;
                     }
                 }
             })
