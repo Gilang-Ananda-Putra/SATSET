@@ -519,7 +519,13 @@ impl ProcessSupervisor {
                         }
                     }
                 }
-                String::from_utf8_lossy(&excerpt).into_owned()
+                let mut text = String::from_utf8_lossy(&excerpt).into_owned();
+                let mut end = text.len().min(stderr_limit);
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                text.truncate(end);
+                text
             })
         });
 
