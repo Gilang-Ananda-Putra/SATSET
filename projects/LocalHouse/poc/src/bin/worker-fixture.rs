@@ -17,6 +17,8 @@ async fn main() -> ExitCode {
     let mut grandchild_delay_ms = 1_000_u64;
     let mut parent_duration_ms = 0_u64;
     let mut grandchild_mode: Option<(String, u64)> = None;
+    let mut flood_stderr_bytes = 0_usize;
+    let mut flood_stdout_bytes = 0_usize;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -55,6 +57,20 @@ async fn main() -> ExitCode {
                     return ExitCode::from(2);
                 };
                 parent_duration_ms = value;
+            }
+            "--flood-stderr-bytes" => {
+                let Some(value) = args.next().and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("invalid --flood-stderr-bytes");
+                    return ExitCode::from(2);
+                };
+                flood_stderr_bytes = value;
+            }
+            "--flood-stdout-bytes" => {
+                let Some(value) = args.next().and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("invalid --flood-stdout-bytes");
+                    return ExitCode::from(2);
+                };
+                flood_stdout_bytes = value;
             }
             "--grandchild-write-marker" => {
                 let Some(path) = args.next() else {
@@ -109,6 +125,32 @@ async fn main() -> ExitCode {
             sleep(Duration::from_millis(parent_duration_ms)).await;
         }
         return ExitCode::SUCCESS;
+    }
+
+    if flood_stderr_bytes > 0 {
+        let chunk = vec![b'E'; 8192];
+        let mut remaining = flood_stderr_bytes;
+        while remaining > 0 {
+            let count = remaining.min(chunk.len());
+            if let Err(error) = std::io::stderr().write_all(&chunk[..count]) {
+                eprintln!("stderr flood write failed: {error}");
+                return ExitCode::from(6);
+            }
+            remaining -= count;
+        }
+    }
+    if flood_stdout_bytes > 0 {
+        let chunk = vec![b'X'; 8192];
+        let mut remaining = flood_stdout_bytes;
+        while remaining > 0 {
+            let count = remaining.min(chunk.len());
+            if let Err(error) = std::io::stdout().write_all(&chunk[..count]) {
+                eprintln!("stdout flood write failed: {error}");
+                return ExitCode::from(7);
+            }
+            remaining -= count;
+        }
+        println!();
     }
 
     if steps == 0 {
