@@ -1,11 +1,14 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{ExitStatus, Stdio},
     sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
+
+#[cfg(any(target_os = "linux", test))]
+use std::path::Path;
 
 use tokio::{
     io::{AsyncReadExt, BufReader},
