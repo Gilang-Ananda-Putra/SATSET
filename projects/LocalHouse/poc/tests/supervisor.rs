@@ -113,11 +113,11 @@ async fn timeout_terminates_grandchild_before_it_can_write() {
         worker_path(),
         1,
         2,
-        Duration::from_millis(250),
+        Duration::from_secs(2),
     );
     let marker = marker_path("timeout");
     let job = supervisor
-        .submit_tree_probe(marker.clone(), 5_000, 1_500)
+        .submit_tree_probe(marker.clone(), 8_000, 3_000)
         .await
         .unwrap();
 
@@ -126,7 +126,7 @@ async fn timeout_terminates_grandchild_before_it_can_write() {
     assert_eq!(finished.status, JobStatus::TimedOut);
     assert!(finished.containment.is_some());
 
-    sleep(Duration::from_millis(1_700)).await;
+    sleep(Duration::from_millis(3_200)).await;
     assert!(!marker.exists(), "grandchild survived timeout");
 }
 
