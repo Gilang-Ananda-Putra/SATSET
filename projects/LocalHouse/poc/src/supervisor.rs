@@ -273,11 +273,10 @@ impl ProcessSupervisor {
         }
         let drain = async {
             loop {
-                let notified = self.changed.notified();
                 if self.inner.lock().await.outstanding == 0 {
                     return;
                 }
-                notified.await;
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
         };
         tokio::time::timeout(drain_timeout, drain)
