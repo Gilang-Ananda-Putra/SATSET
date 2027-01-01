@@ -522,7 +522,7 @@ impl ProcessSupervisor {
             }
             let _ = stdin.shutdown().await;
         } else {
-            let _ = tree.kill(&mut child);
+            let _ = tree.kill();
             self.update(
                 id,
                 Some(JobStatus::Failed),
