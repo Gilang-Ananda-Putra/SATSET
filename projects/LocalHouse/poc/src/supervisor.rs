@@ -193,8 +193,6 @@ impl ProcessSupervisor {
         .await
     }
 
-    /// POC-only probe: start a delayed grandchild that writes a marker file.
-    /// The supervisor must terminate the grandchild before releasing the job.
     /// POC-only resource probe that writes oversized stdout and stderr streams.
     pub async fn submit_output_flood(
         &self,
@@ -457,33 +455,48 @@ impl ProcessSupervisor {
             let inner = self.inner.clone();
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stdout);
+                let mut buffer = [0_u8; 4096];
                 let mut line = Vec::with_capacity(256);
                 let mut discarding = false;
-                while let Ok(byte) = reader.read_u8().await {
-                    if !discarding {
-                        if line.len() >= stdout_limit {
-                            line.clear();
-                            discarding = true;
-                        } else {
-                            line.push(byte);
-                        }
-                    }
-                    if byte == b'\n' {
-                        if !discarding
-                            && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line)
-                        {
-                            let mut state = inner.lock().await;
-                            if let Some(job) = state.jobs.get_mut(&id) {
-                                if let Some(progress) = value.get("progress_percent").and_then(|v| v.as_u64()) {
-                                    job.record.progress_percent = progress.min(100) as u8;
-                                }
-                                if let Some(message) = value.get("message").and_then(|v| v.as_str()) {
-                                    job.record.message = message.to_owned();
-                                }
+
+                loop {
+                    let read = match reader.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => read,
+                    };
+
+                    for &byte in &buffer[..read] {
+                        if !discarding {
+                            if line.len() >= stdout_limit {
+                                line.clear();
+                                discarding = true;
+                            } else {
+                                line.push(byte);
                             }
                         }
-                        line.clear();
-                        discarding = false;
+
+                        if byte == b'\\n' {
+                            if !discarding
+                                && let Ok(value) =
+                                    serde_json::from_slice::<serde_json::Value>(&line)
+                            {
+                                let mut state = inner.lock().await;
+                                if let Some(job) = state.jobs.get_mut(&id) {
+                                    if let Some(progress) =
+                                        value.get("progress_percent").and_then(|v| v.as_u64())
+                                    {
+                                        job.record.progress_percent = progress.min(100) as u8;
+                                    }
+                                    if let Some(message) =
+                                        value.get("message").and_then(|v| v.as_str())
+                                    {
+                                        job.record.message = message.to_owned();
+                                    }
+                                }
+                            }
+                            line.clear();
+                            discarding = false;
+                        }
                     }
                 }
             })
