@@ -63,6 +63,15 @@ async fn completes_and_reports_progress() {
     assert_eq!(finished.status, JobStatus::Completed);
     assert_eq!(finished.progress_percent, 100);
     assert!(finished.containment.is_some());
+    let limits = finished.resource_limits.expect("resource capability report should be present");
+    if cfg!(target_os = "linux") {
+        assert!(
+            limits.backend == "linux_cgroup_v2" || limits.backend == "process_group_fallback"
+        );
+    } else {
+        assert_eq!(limits.backend, "unsupported_on_this_poc_platform");
+        assert!(!limits.applied);
+    }
 }
 
 #[tokio::test]
@@ -265,6 +274,9 @@ async fn resource_policy_exposes_bounded_defaults() {
     assert_eq!(policy.max_outstanding_jobs, 7);
     assert_eq!(policy.max_progress_line_bytes, 16 * 1024);
     assert_eq!(policy.max_stderr_bytes, 256 * 1024);
+    assert_eq!(policy.job_memory_max_bytes, 1024 * 1024 * 1024);
+    assert_eq!(policy.job_cpu_quota, "200000 100000");
+    assert_eq!(policy.job_pids_max, 64);
 }
 
 
