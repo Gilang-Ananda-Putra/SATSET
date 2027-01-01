@@ -5,7 +5,7 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{io, net::SocketAddr, path::PathBuf, time::Duration};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
@@ -18,6 +18,8 @@ async fn main() {
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
+
+    recover_owner_crash_state();
 
     let supervisor = ProcessSupervisor::new(worker_path(), 2, 8, Duration::from_secs(30));
     let shutdown_supervisor = supervisor.clone();
@@ -37,11 +39,7 @@ async fn main() {
         .expect("bind loopback server");
     tracing::info!(%address, "LocalHouse POC server started");
 
-    let server = axum::serve(listener, app).with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-        tracing::info!("shutdown signal received");
-    });
-
+    let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
     if let Err(error) = server.await {
         tracing::error!(%error, "server stopped with error");
     }
@@ -51,6 +49,44 @@ async fn main() {
         std::process::exit(1);
     }
     tracing::info!("all LocalHouse jobs drained; shutdown complete");
+}
+
+#[cfg(target_os = "linux")]
+fn recover_owner_crash_state() {
+    if let Err(error) = child_tree::linux::enable_subreaper() {
+        tracing::warn!(%error, "could not enable Linux child subreaper");
+    }
+    match child_tree::linux::sweep_stale_cgroups() {
+        Ok(count) => tracing::info!(stale_cgroups_recovered = count, "Linux stale cgroup sweep completed"),
+        Err(error) => tracing::warn!(%error, "Linux stale cgroup sweep failed"),
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn recover_owner_crash_state() {}
+
+#[cfg(unix)]
+async fn shutdown_signal() {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    let mut terminate = signal(SignalKind::terminate()).expect("install SIGTERM handler");
+    tokio::select! {
+        result = tokio::signal::ctrl_c() => {
+            if let Err(error) = result {
+                tracing::warn!(%error, "failed to listen for Ctrl+C");
+            }
+        }
+        _ = terminate.recv() => {
+            tracing::info!("SIGTERM received");
+        }
+    }
+}
+
+#[cfg(windows)]
+async fn shutdown_signal() {
+    if let Err(error) = tokio::signal::ctrl_c().await {
+        tracing::warn!(%error, "failed to listen for Ctrl+C");
+    }
 }
 
 async fn submit_demo(
