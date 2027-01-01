@@ -18,54 +18,63 @@ Verify that LocalHouse's Rust process supervisor can stop a worker and its desce
 - Added a worker fixture that launches a delayed grandchild which would write a marker file if it survives.
 - Added integration tests for descendant cleanup after cancellation, timeout, and normal parent exit.
 
-## Important containment limits
+## CI verification — completed
 
-The implementation does not claim identical guarantees on every operating system:
+GitHub Actions run: [#21 — POC-P2 verification](https://github.com/Gilang-Ananda-Putra/SATSET/actions/runs/53158551128)
+
+Commit tested: `7c34585c93f2166168a577ab4b30ea550eeb052f`
+
+| OS runner | Compile / Clippy | Integration tests | Result |
+|---|---|---|---|
+| Ubuntu | Passed | 8 passed, 0 failed | PASS |
+| Windows | Passed | 8 passed, 0 failed | PASS |
+| macOS | Passed | 8 passed, 0 failed | PASS |
+
+The eight tests include:
+1. Normal worker completion and progress reporting.
+2. Cancellation of a running worker.
+3. Bounded queue capacity.
+4. Timeout of a long-running worker.
+5. Validation of demo parameters.
+6. Cancellation terminates a grandchild before its delayed marker write.
+7. Normal parent exit still closes the remaining grandchild.
+8. Timeout terminates a grandchild before its delayed marker write.
+
+**Formatting status:** the `cargo fmt --all -- --check` step is currently configured as non-blocking because existing source formatting has not yet been normalized. The workflow step completed, but this must not be interpreted as a clean formatting pass. Formatting cleanup remains open.
+
+## Important containment limits
 
 | Platform | Backend | Descendant escape behavior | Owner crash |
 |---|---|---|---|
-| Windows | Job Object | Job contains descendants unless a permitted breakaway mechanism is used | Job kill-on-close |
-| Linux with delegated cgroup v2 | cgroup v2 | Strong containment, with a documented early-spawn race | Requires startup stale-cgroup handling for crash recovery |
-| Linux without delegation | Process group | A descendant can escape by creating another session/process group | Descendants may remain after owner crash |
-| macOS | Process group | A descendant can escape by creating another session/process group | Descendants may remain after owner crash |
+| Windows | Job Object | Descendants remain in the Job unless a permitted breakaway mechanism is used | Job kill-on-close |
+| Linux with delegated cgroup v2 | cgroup v2 | Strong containment with a documented early-spawn race and cgroup migration limits | Requires startup stale-cgroup handling |
+| Linux without delegation | Process group | A descendant that creates another session/process group can escape | Descendants may remain after owner crash |
+| macOS | Process group | A descendant that creates another session/process group can escape | Descendants may remain after owner crash |
 
-The process-tree backend is reported in each job record. LocalHouse must not silently describe the process-group fallback as equivalent to Windows Job Objects or a delegated Linux cgroup.
+The process-tree backend is recorded in each job. LocalHouse must not describe process-group fallback as equivalent to Windows Job Objects or a delegated Linux cgroup.
 
-## API / behavior
+## Security and scope
 
-- Existing demo-job submission remains restricted to the fixed worker executable.
-- No shell command string, executable path, or arbitrary process arguments are accepted from HTTP clients.
-- Job cancellation and timeout converge on explicit process-tree cleanup.
-- The POC server remains bound to 127.0.0.1. It has no authentication or HTTPS and must not be exposed to LAN.
+- The POC server remains bound to `127.0.0.1:8787`.
+- It has no authentication, invitation flow, HTTPS, upload, or file authorization.
+- The API only invokes a fixed fixture executable; it does not accept arbitrary command paths or shell strings.
+- Process supervision is not a sandbox. Engine processes still need least privilege, validated arguments, restricted working directories, and separate OS resource controls.
 
-## Verification status
+## Remaining gaps before production
 
-| Check | Status | Evidence |
-|---|---|---|
-| Source changes pushed | Done | GitHub main branch |
-| Cross-platform CI workflow | Configured | Windows, Ubuntu, macOS matrix |
-| Rust compilation | Pending CI | No local Rust toolchain in authoring environment |
-| cargo fmt | Pending CI | Previous POC CI stopped at fmt; P2 run must verify |
-| cargo clippy | Pending CI | Must pass with warnings denied |
-| Existing supervisor tests | Pending CI | Run with P2 test suite |
-| Descendant cancellation test | Pending CI | Grandchild delayed marker must never be created |
-| Descendant timeout test | Pending CI | Grandchild delayed marker must never be created |
-| Descendant normal-exit test | Pending CI | Parent exits while grandchild remains; supervisor must still close tree |
-| Windows/Linux/macOS execution | Pending CI | Requires completed matrix run |
-
-## Known gaps before production
-
-- No OS-level CPU, memory, disk, or I/O limits.
-- Linux cgroup behavior depends on host delegation and must be observed at runtime.
-- Unix process groups cannot stop descendants that deliberately escape the group.
-- Abrupt owner-crash cleanup on Linux/macOS requires additional recovery policy.
-- Cancellation of the supervisor task itself is not yet covered by a dedicated drop-guard test.
-- Process-tree termination is not a sandbox; engine processes still need restricted permissions and sanitized arguments.
-- CI completion is required before this POC can be marked tested.
+- No CPU/RAM/I/O limits.
+- No complete Unix owner-crash recovery.
+- Linux delegated cgroup behavior depends on host/systemd configuration.
+- Process-group fallback cannot stop deliberately escaping descendants.
+- Cancellation when the supervisor task itself is aborted still needs a dedicated drop-guard/panic-safety test.
+- No resource benchmark has been run.
+- Formatting needs normalization before the check can become blocking.
 
 ## Preliminary conclusion
 
-POC-P2 has been implemented at source level using a dedicated cross-platform containment library rather than custom unsafe Win32/Unix process-control code. It is ready for compile, lint, and integration verification in GitHub Actions. It is **not yet marked passed** until all three OS jobs complete successfully.
+**POC-P2 passed compile, Clippy, and all eight integration tests on Ubuntu, Windows, and macOS in GitHub Actions.** This verifies the current process-tree integration on the three tested GitHub-hosted runners. It does not prove every Linux distribution, kernel/cgroup configuration, unusual Job Object nesting, or deliberately escaping process is contained.
+
+The POC is suitable as the process-supervision foundation for the next LocalHouse engineering phase, subject to the remaining production gaps above.
 
 ## References
 
