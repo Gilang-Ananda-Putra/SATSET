@@ -1,7 +1,7 @@
 use std::{
     env,
     fs,
-    io::Write,
+    io::{Read, Write},
     process::{Command, ExitCode, Stdio},
     time::Duration,
 };
@@ -19,10 +19,14 @@ async fn main() -> ExitCode {
     let mut grandchild_mode: Option<(String, u64)> = None;
     let mut flood_stderr_bytes = 0_usize;
     let mut flood_stdout_bytes = 0_usize;
+    let mut wait_for_release = false;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--wait-for-release" => {
+                wait_for_release = true;
+            }
             "--duration-ms" => {
                 let Some(value) = args.next().and_then(|v| v.parse::<u64>().ok()) else {
                     eprintln!("invalid --duration-ms");
@@ -86,6 +90,17 @@ async fn main() -> ExitCode {
             _ => {
                 eprintln!("unknown argument");
                 return ExitCode::from(2);
+            }
+        }
+    }
+
+    if wait_for_release {
+        let mut release = [0_u8; 1];
+        match std::io::stdin().read_exact(&mut release) {
+            Ok(()) if release[0] == b'R' => {}
+            _ => {
+                eprintln!("worker was not released by supervisor");
+                return ExitCode::from(8);
             }
         }
     }
