@@ -195,6 +195,23 @@ impl ProcessSupervisor {
 
     /// POC-only probe: start a delayed grandchild that writes a marker file.
     /// The supervisor must terminate the grandchild before releasing the job.
+    /// POC-only resource probe that writes oversized stdout and stderr streams.
+    pub async fn submit_output_flood(
+        &self,
+        stdout_bytes: usize,
+        stderr_bytes: usize,
+    ) -> Result<JobRecord, SubmitError> {
+        if stdout_bytes == 0 && stderr_bytes == 0 {
+            return Err(SubmitError::InvalidDuration);
+        }
+        self.submit_args(vec![
+            "--flood-stdout-bytes".into(), stdout_bytes.to_string(),
+            "--flood-stderr-bytes".into(), stderr_bytes.to_string(),
+            "--duration-ms".into(), "100".into(),
+            "--steps".into(), "1".into(),
+        ]).await
+    }
+
     pub async fn submit_tree_probe(
         &self,
         marker_path: PathBuf,
