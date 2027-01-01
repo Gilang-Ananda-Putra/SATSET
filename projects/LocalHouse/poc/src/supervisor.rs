@@ -8,7 +8,7 @@ use std::{
 };
 
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::{Mutex, Notify, Semaphore, oneshot},
 };
@@ -18,6 +18,28 @@ use crate::process_tree::{self, Backend, Escapes};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub const MAX_PROGRESS_LINE_BYTES: usize = 16 * 1024;
+pub const MAX_STDERR_BYTES: usize = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct ResourcePolicy {
+    pub max_progress_line_bytes: usize,
+    pub max_stderr_bytes: usize,
+    pub max_concurrent_jobs: usize,
+    pub max_outstanding_jobs: usize,
+}
+
+impl Default for ResourcePolicy {
+    fn default() -> Self {
+        Self {
+            max_progress_line_bytes: MAX_PROGRESS_LINE_BYTES,
+            max_stderr_bytes: MAX_STDERR_BYTES,
+            max_concurrent_jobs: 2,
+            max_outstanding_jobs: 10,
+        }
+    }
+}
+
 pub enum JobStatus {
     Queued,
     Running,
@@ -113,7 +135,8 @@ pub struct ProcessSupervisor {
     timeout: Duration,
     inner: Arc<Mutex<Inner>>,
     shutting_down: Arc<AtomicBool>,
-    changed: Arc<Notify>,}
+    changed: Arc<Notify>,
+    policy: ResourcePolicy,}
 
 enum WaitOutcome {
     Cancelled,
@@ -139,6 +162,11 @@ impl ProcessSupervisor {
             })),
             shutting_down: Arc::new(AtomicBool::new(false)),
             changed: Arc::new(Notify::new()),
+            policy: ResourcePolicy {
+                max_concurrent_jobs: concurrency,
+                max_outstanding_jobs: concurrency.saturating_add(max_queued),
+                ..ResourcePolicy::default()
+            },
         }
     }
 
@@ -254,6 +282,10 @@ impl ProcessSupervisor {
         tokio::time::timeout(drain_timeout, drain)
             .await
             .map_err(|_| SubmitError::ShuttingDown)
+    }
+
+    pub fn resource_policy(&self) -> ResourcePolicy {
+        self.policy
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -401,23 +433,28 @@ impl ProcessSupervisor {
         )
         .await;
 
+        let stdout_limit = self.policy.max_progress_line_bytes;
         let stdout_task = child.stdout.take().map(|stdout| {
             let inner = self.inner.clone();
             tokio::spawn(async move {
-                let mut lines = BufReader::new(stdout).lines();
-                while let Ok(Some(line)) = lines.next_line().await {
-                    if let Ok(value) = serde_json::from_str::<serde_json::Value>(&line) {
-                        let mut state = inner.lock().await;
-                        if let Some(job) = state.jobs.get_mut(&id) {
-                            if let Some(progress) =
-                                value.get("progress_percent").and_then(|v| v.as_u64())
-                            {
-                                job.record.progress_percent = progress.min(100) as u8;
-                            }
-                            if let Some(message) =
-                                value.get("message").and_then(|v| v.as_str())
-                            {
-                                job.record.message = message.to_owned();
+                let mut reader = BufReader::new(stdout);
+                let mut line = Vec::with_capacity(256);
+                loop {
+                    line.clear();
+                    match reader.read_until(b'\\n', &mut line).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) if line.len() > stdout_limit => continue,
+                        Ok(_) => {
+                            if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line) {
+                                let mut state = inner.lock().await;
+                                if let Some(job) = state.jobs.get_mut(&id) {
+                                    if let Some(progress) = value.get("progress_percent").and_then(|v| v.as_u64()) {
+                                        job.record.progress_percent = progress.min(100) as u8;
+                                    }
+                                    if let Some(message) = value.get("message").and_then(|v| v.as_str()) {
+                                        job.record.message = message.to_owned();
+                                    }
+                                }
                             }
                         }
                     }
@@ -425,14 +462,23 @@ impl ProcessSupervisor {
             })
         });
 
+        let stderr_limit = self.policy.max_stderr_bytes;
         let stderr_task = child.stderr.take().map(|stderr| {
             tokio::spawn(async move {
                 let mut reader = BufReader::new(stderr);
                 let mut buffer = [0_u8; 4096];
+                let mut total = 0_usize;
                 loop {
                     match reader.read(&mut buffer).await {
                         Ok(0) | Err(_) => break,
-                        Ok(_) => {}
+                        Ok(read) => {
+                            total = total.saturating_add(read);
+                            if total > stderr_limit {
+                                // Continue draining to avoid blocking the child, but
+                                // never retain unbounded stderr in memory.
+                                total = stderr_limit;
+                            }
+                        }
                     }
                 }
             })
