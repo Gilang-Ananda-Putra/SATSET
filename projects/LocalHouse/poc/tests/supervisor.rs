@@ -68,9 +68,18 @@ async fn completes_and_reports_progress() {
         assert!(
             limits.backend == "linux_cgroup_v2" || limits.backend == "process_group_fallback"
         );
-    } else {
-        assert_eq!(limits.backend, "unsupported_on_this_poc_platform");
-        assert!(!limits.applied);
+    } else if cfg!(windows) {
+        assert_eq!(limits.backend, "windows_job_object");
+        if limits.applied {
+            assert!(limits.memory_max.is_some());
+            assert!(limits.cpu_max.is_some());
+            assert!(limits.pids_max.is_some());
+        }
+    } else if cfg!(target_os = "macos") {
+        assert_eq!(limits.backend, "macos_rlimit_cpu_time");
+        assert!(limits.applied);
+        assert!(limits.memory_max.is_none());
+        assert!(limits.pids_max.is_none());
     }
 }
 
