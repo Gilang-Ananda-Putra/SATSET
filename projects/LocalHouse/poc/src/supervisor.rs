@@ -461,7 +461,7 @@ impl ProcessSupervisor {
         };
 
         let containment = ContainmentInfo::from(tree.containment());
-        let resource_limits = apply_resource_limits(&tree, self.policy).await;
+        let resource_limits = apply_resource_limits(&tree, self.policy.clone()).await;
         self.update(
             id,
             None,
