@@ -5,7 +5,7 @@ use axum::{
     routing::get,
 };
 use serde_json::{Value, json};
-use std::{io, net::SocketAddr, path::PathBuf, time::Duration};
+use std::{net::SocketAddr, path::PathBuf, time::Duration};
 use tracing_subscriber::EnvFilter;
 use uuid::Uuid;
 
