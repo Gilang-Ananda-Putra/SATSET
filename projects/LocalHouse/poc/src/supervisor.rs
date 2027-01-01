@@ -567,10 +567,10 @@ impl ProcessSupervisor {
             None
         };
 
-        if let Some(excerpt) = stderr_excerpt {
-            if let Some(job) = self.inner.lock().await.jobs.get_mut(&id) {
-                job.record.stderr_excerpt = Some(excerpt);
-            }
+        if let Some(excerpt) = stderr_excerpt
+            && let Some(job) = self.inner.lock().await.jobs.get_mut(&id)
+        {
+            job.record.stderr_excerpt = Some(excerpt);
         }
 
         self.update(
