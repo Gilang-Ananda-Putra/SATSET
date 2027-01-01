@@ -665,6 +665,41 @@ async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> Resource
     }
 }
 
+
+async fn apply_resource_limits(
+    tree: &process_tree::ProcessTree,
+    policy: ResourcePolicy,
+) -> ResourceLimitInfo {
+    #[cfg(target_os = "linux")]
+    {
+        let Some(path) = tree.cgroup_path().map(Path::to_path_buf) else {
+            return ResourceLimitInfo {
+                backend: "process_group_fallback".into(),
+                applied: false,
+                memory_max: None,
+                cpu_max: None,
+                pids_max: None,
+                detail: "No delegated cgroup v2 is available; OS hard limits were not applied".into(),
+            };
+        };
+        write_cgroup_controls(&path, &policy).await
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (tree, policy);
+        ResourceLimitInfo {
+            backend: "unsupported_on_this_poc_platform".into(),
+            applied: false,
+            memory_max: None,
+            cpu_max: None,
+            pids_max: None,
+            detail: "Hard per-job CPU/RAM/process quotas are not implemented for this platform".into(),
+        }
+    }
+}
+
+
 #[cfg(test)]
 mod resource_control_tests {
     use super::*;
@@ -707,37 +742,5 @@ mod resource_control_tests {
         assert!(info.detail.contains("cpu.max"));
         assert!(info.detail.contains("pids.max"));
         let _ = fs::remove_dir_all(path);
-    }
-}
-async fn apply_resource_limits(
-    tree: &process_tree::ProcessTree,
-    policy: ResourcePolicy,
-) -> ResourceLimitInfo {
-    #[cfg(target_os = "linux")]
-    {
-        let Some(path) = tree.cgroup_path().map(Path::to_path_buf) else {
-            return ResourceLimitInfo {
-                backend: "process_group_fallback".into(),
-                applied: false,
-                memory_max: None,
-                cpu_max: None,
-                pids_max: None,
-                detail: "No delegated cgroup v2 is available; OS hard limits were not applied".into(),
-            };
-        };
-        write_cgroup_controls(&path, &policy).await
-    }
-
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (tree, policy);
-        ResourceLimitInfo {
-            backend: "unsupported_on_this_poc_platform".into(),
-            applied: false,
-            memory_max: None,
-            cpu_max: None,
-            pids_max: None,
-            detail: "Hard per-job CPU/RAM/process quotas are not implemented for this platform".into(),
-        }
     }
 }
