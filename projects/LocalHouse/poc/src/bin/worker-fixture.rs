@@ -1,6 +1,7 @@
 use std::{
     env,
     fs,
+    io::Write,
     process::{Command, ExitCode, Stdio},
     time::Duration,
 };
@@ -103,6 +104,7 @@ async fn main() -> ExitCode {
             return ExitCode::from(5);
         }
         println!("{}", json!({"progress_percent": 10, "message": "Grandchild spawned"}));
+        let _ = std::io::stdout().flush();
         if parent_duration_ms > 0 {
             sleep(Duration::from_millis(parent_duration_ms)).await;
         }
