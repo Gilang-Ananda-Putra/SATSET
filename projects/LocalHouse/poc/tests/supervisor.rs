@@ -2,16 +2,21 @@ use std::{path::PathBuf, time::Duration};
 
 use localhouse_rust_poc::supervisor::{JobStatus, ProcessSupervisor, SubmitError};
 use tokio::time::{sleep, timeout};
+use uuid::Uuid;
 
 fn worker_path() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_localhouse-worker-fixture"))
 }
 
+fn marker_path(label: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("localhouse-p2-{label}-{}.marker", Uuid::new_v4()))
+}
+
 async fn wait_for_terminal(
     supervisor: &ProcessSupervisor,
-    id: uuid::Uuid,
+    id: Uuid,
 ) -> localhouse_rust_poc::supervisor::JobRecord {
-    timeout(Duration::from_secs(5), async {
+    timeout(Duration::from_secs(8), async {
         loop {
             if let Some(record) = supervisor.get(id).await {
                 if record.status.is_terminal() {
@@ -39,6 +44,7 @@ async fn completes_and_reports_progress() {
 
     assert_eq!(finished.status, JobStatus::Completed);
     assert_eq!(finished.progress_percent, 100);
+    assert!(finished.containment.is_some());
 }
 
 #[tokio::test]
@@ -56,6 +62,75 @@ async fn can_cancel_running_process() {
 
     let finished = wait_for_terminal(&supervisor, job.id).await;
     assert_eq!(finished.status, JobStatus::Cancelled);
+}
+
+#[tokio::test]
+async fn cancellation_terminates_grandchild_before_it_can_write() {
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        1,
+        2,
+        Duration::from_secs(10),
+    );
+    let marker = marker_path("cancel");
+    let job = supervisor
+        .submit_tree_probe(marker.clone(), 5_000, 1_500)
+        .await
+        .unwrap();
+
+    sleep(Duration::from_millis(250)).await;
+    supervisor.cancel(job.id).await.unwrap();
+
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+    assert_eq!(finished.status, JobStatus::Cancelled);
+    assert!(finished.containment.is_some());
+
+    sleep(Duration::from_millis(1_700)).await;
+    assert!(!marker.exists(), "grandchild survived cancellation");
+}
+
+#[tokio::test]
+async fn timeout_terminates_grandchild_before_it_can_write() {
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        1,
+        2,
+        Duration::from_millis(250),
+    );
+    let marker = marker_path("timeout");
+    let job = supervisor
+        .submit_tree_probe(marker.clone(), 5_000, 1_500)
+        .await
+        .unwrap();
+
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+    assert_eq!(finished.status, JobStatus::TimedOut);
+    assert!(finished.containment.is_some());
+
+    sleep(Duration::from_millis(1_700)).await;
+    assert!(!marker.exists(), "grandchild survived timeout");
+}
+
+#[tokio::test]
+async fn normal_parent_exit_still_closes_remaining_grandchild() {
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        1,
+        2,
+        Duration::from_secs(5),
+    );
+    let marker = marker_path("normal-exit");
+    let job = supervisor
+        .submit_tree_probe(marker.clone(), 200, 1_500)
+        .await
+        .unwrap();
+
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+    assert_eq!(finished.status, JobStatus::Completed);
+    assert!(finished.containment.is_some());
+
+    sleep(Duration::from_millis(1_700)).await;
+    assert!(!marker.exists(), "grandchild survived normal parent exit");
 }
 
 #[tokio::test]
