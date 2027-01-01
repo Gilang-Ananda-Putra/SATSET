@@ -3,14 +3,14 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     process::{ExitStatus, Stdio},
-    sync::Arc,
+    sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::Duration,
 };
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, BufReader},
     process::Command,
-    sync::{Mutex, Semaphore, oneshot},
+    sync::{Mutex, Notify, Semaphore, oneshot},
 };
 use uuid::Uuid;
 
@@ -82,6 +82,7 @@ pub enum SubmitError {
     QueueFull,
     InvalidDuration,
     InvalidSteps,
+    ShuttingDown,
     NotFound,
     AlreadyFinished,
 }
@@ -111,7 +112,8 @@ pub struct ProcessSupervisor {
     max_outstanding: usize,
     timeout: Duration,
     inner: Arc<Mutex<Inner>>,
-}
+    shutting_down: Arc<AtomicBool>,
+    changed: Arc<Notify>,}
 
 enum WaitOutcome {
     Cancelled,
@@ -135,6 +137,8 @@ impl ProcessSupervisor {
                 jobs: HashMap::new(),
                 outstanding: 0,
             })),
+            shutting_down: Arc::new(AtomicBool::new(false)),
+            changed: Arc::new(Notify::new()),
         }
     }
 
@@ -183,11 +187,18 @@ impl ProcessSupervisor {
     }
 
     async fn submit_args(&self, args: Vec<String>) -> Result<JobRecord, SubmitError> {
+        if self.shutting_down.load(Ordering::Acquire) {
+            return Err(SubmitError::ShuttingDown);
+        }
+
         let id = Uuid::new_v4();
         let (cancel_tx, cancel_rx) = oneshot::channel();
 
         {
             let mut inner = self.inner.lock().await;
+            if self.shutting_down.load(Ordering::Acquire) {
+                return Err(SubmitError::ShuttingDown);
+            }
             if inner.outstanding >= self.max_outstanding {
                 return Err(SubmitError::QueueFull);
             }
@@ -215,6 +226,42 @@ impl ProcessSupervisor {
         });
 
         self.get(id).await.ok_or(SubmitError::NotFound)
+    }
+
+
+    /// Stop accepting new work, cancel active jobs, and await process-tree cleanup.
+    pub async fn shutdown(&self, drain_timeout: Duration) -> Result<(), SubmitError> {
+        self.shutting_down.store(true, Ordering::Release);
+        {
+            let mut inner = self.inner.lock().await;
+            for job in inner.jobs.values_mut() {
+                if !job.record.status.is_terminal()
+                    && let Some(cancel) = job.cancel.take()
+                {
+                    let _ = cancel.send(());
+                }
+            }
+        }
+        let drain = async {
+            loop {
+                let notified = self.changed.notified();
+                if self.inner.lock().await.outstanding == 0 {
+                    return;
+                }
+                notified.await;
+            }
+        };
+        tokio::time::timeout(drain_timeout, drain)
+            .await
+            .map_err(|_| SubmitError::ShuttingDown)
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::Acquire)
+    }
+
+    pub async fn outstanding_jobs(&self) -> usize {
+        self.inner.lock().await.outstanding
     }
 
     pub async fn get(&self, id: Uuid) -> Option<JobRecord> {
@@ -275,6 +322,7 @@ impl ProcessSupervisor {
 
         if became_terminal {
             inner.outstanding = inner.outstanding.saturating_sub(1);
+            self.changed.notify_waiters();
         }
     }
 
