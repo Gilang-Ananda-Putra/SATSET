@@ -916,7 +916,19 @@ fn apply_windows_job_limits(
         );
     }
 
-    let process = child.raw_handle() as HANDLE;
+    let Some(process) = child.raw_handle().map(|handle| handle as HANDLE) else {
+        return (
+            ResourceLimitInfo {
+                backend: "windows_job_object".into(),
+                applied: false,
+                memory_max: None,
+                cpu_max: None,
+                pids_max: None,
+                detail: "Tokio child process handle was unavailable for Job Object assignment".into(),
+            },
+            None,
+        );
+    };
     let assigned = unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0 };
     if !assigned {
         return (
