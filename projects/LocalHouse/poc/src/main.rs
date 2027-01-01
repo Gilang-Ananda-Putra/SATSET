@@ -20,6 +20,7 @@ async fn main() {
         .init();
 
     let supervisor = ProcessSupervisor::new(worker_path(), 2, 8, Duration::from_secs(30));
+    let shutdown_supervisor = supervisor.clone();
     let app = Router::new()
         .route(
             "/health",
@@ -36,9 +37,20 @@ async fn main() {
         .expect("bind loopback server");
     tracing::info!(%address, "LocalHouse POC server started");
 
-    if let Err(error) = axum::serve(listener, app).await {
+    let server = axum::serve(listener, app).with_graceful_shutdown(async {
+        let _ = tokio::signal::ctrl_c().await;
+        tracing::info!("shutdown signal received");
+    });
+
+    if let Err(error) = server.await {
         tracing::error!(%error, "server stopped with error");
     }
+
+    if let Err(error) = shutdown_supervisor.shutdown(Duration::from_secs(15)).await {
+        tracing::error!(%error, "supervisor did not drain within shutdown deadline");
+        std::process::exit(1);
+    }
+    tracing::info!("all LocalHouse jobs drained; shutdown complete");
 }
 
 async fn submit_demo(
