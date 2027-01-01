@@ -453,7 +453,7 @@ impl ProcessSupervisor {
                             line.push(byte);
                         }
                     }
-                    if byte == b'\\n' {
+                    if byte == b'\n' {
                         if !discarding
                             && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&line)
                         {
