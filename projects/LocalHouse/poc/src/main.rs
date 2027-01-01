@@ -2,7 +2,7 @@ use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::{delete, get},
+    routing::get,
 };
 use serde_json::{Value, json};
 use std::{net::SocketAddr, path::PathBuf, time::Duration};
