@@ -11,7 +11,7 @@ use std::{
 use std::path::Path;
 
 use tokio::{
-    io::{AsyncReadExt, BufReader},
+    io::{AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
     sync::{Mutex, Notify, Semaphore, oneshot},
 };
@@ -441,7 +441,8 @@ impl ProcessSupervisor {
         let mut command = Command::new(self.worker.as_ref());
         command
             .args(&args)
-            .stdin(Stdio::null())
+            .arg("--wait-for-release")
+            .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
@@ -476,6 +477,38 @@ impl ProcessSupervisor {
         .await;
         if let Some(job) = self.inner.lock().await.jobs.get_mut(&id) {
             job.record.resource_limits = Some(resource_limits);
+        }
+
+        // The fixture waits on stdin, so supported OS limits are configured before
+        // it begins its actual workload. The process itself is already contained.
+        if let Some(mut stdin) = child.stdin.take() {
+            if let Err(error) = stdin.write_all(b"R").await {
+                tracing::warn!(%error, %id, "failed to release worker after resource setup");
+                let _ = tree.kill(&mut child);
+                self.update(
+                    id,
+                    Some(JobStatus::Failed),
+                    None,
+                    Some(format!("Worker release failed after resource setup: {error}")),
+                    None,
+                    Some(containment),
+                ).await;
+                drop(permit);
+                return;
+            }
+            let _ = stdin.shutdown().await;
+        } else {
+            let _ = tree.kill(&mut child);
+            self.update(
+                id,
+                Some(JobStatus::Failed),
+                None,
+                Some("Worker release channel was unavailable".into()),
+                None,
+                Some(containment),
+            ).await;
+            drop(permit);
+            return;
         }
 
         let stdout_limit = self.policy.max_progress_line_bytes;
