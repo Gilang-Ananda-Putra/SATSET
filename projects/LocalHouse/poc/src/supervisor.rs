@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{ExitStatus, Stdio},
     sync::{Arc, atomic::{AtomicBool, Ordering}},
     time::Duration,
@@ -631,13 +631,91 @@ impl ProcessSupervisor {
     }
 }
 
+
+async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> ResourceLimitInfo {
+    let memory = policy.job_memory_max_bytes.to_string();
+    let cpu = policy.job_cpu_quota.clone();
+    let pids = policy.job_pids_max.to_string();
+
+    let memory_result = tokio::fs::write(path.join("memory.max"), memory.as_bytes()).await;
+    let cpu_result = tokio::fs::write(path.join("cpu.max"), cpu.as_bytes()).await;
+    let pids_result = tokio::fs::write(path.join("pids.max"), pids.as_bytes()).await;
+
+    let mut applied = Vec::new();
+    let mut failed = Vec::new();
+    if memory_result.is_ok() { applied.push("memory.max"); } else { failed.push("memory.max"); }
+    if cpu_result.is_ok() { applied.push("cpu.max"); } else { failed.push("cpu.max"); }
+    if pids_result.is_ok() { applied.push("pids.max"); } else { failed.push("pids.max"); }
+
+    ResourceLimitInfo {
+        backend: "linux_cgroup_v2".into(),
+        applied: failed.is_empty(),
+        memory_max: memory_result.ok().map(|_| memory),
+        cpu_max: cpu_result.ok().map(|_| cpu),
+        pids_max: pids_result.ok().map(|_| pids),
+        detail: if failed.is_empty() {
+            format!("Applied cgroup controls: {}", applied.join(", "))
+        } else {
+            format!(
+                "Partial cgroup controls. Applied: {}; unavailable/denied: {}",
+                applied.join(", "),
+                failed.join(", ")
+            )
+        },
+    }
+}
+
+#[cfg(test)]
+mod resource_control_tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    fn fixture_dir(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("localhouse-{label}-{}", Uuid::new_v4()))
+    }
+
+    #[tokio::test]
+    async fn cgroup_controls_are_written_when_all_controller_files_exist() {
+        let path = fixture_dir("cgroup-complete");
+        fs::create_dir_all(&path).unwrap();
+        for name in ["memory.max", "cpu.max", "pids.max"] {
+            fs::write(path.join(name), b"").unwrap();
+        }
+
+        let policy = ResourcePolicy::default();
+        let info = write_cgroup_controls(&path, &policy).await;
+
+        assert!(info.applied, "{}", info.detail);
+        assert_eq!(fs::read_to_string(path.join("memory.max")).unwrap(), "1073741824");
+        assert_eq!(fs::read_to_string(path.join("cpu.max")).unwrap(), "200000 100000");
+        assert_eq!(fs::read_to_string(path.join("pids.max")).unwrap(), "64");
+        let _ = fs::remove_dir_all(path);
+    }
+
+    #[tokio::test]
+    async fn cgroup_controls_report_partial_failure_when_controller_is_missing() {
+        let path = fixture_dir("cgroup-partial");
+        fs::create_dir_all(&path).unwrap();
+        fs::write(path.join("memory.max"), b"").unwrap();
+
+        let info = write_cgroup_controls(&path, &ResourcePolicy::default()).await;
+
+        assert!(!info.applied);
+        assert!(info.memory_max.is_some());
+        assert!(info.cpu_max.is_none());
+        assert!(info.pids_max.is_none());
+        assert!(info.detail.contains("cpu.max"));
+        assert!(info.detail.contains("pids.max"));
+        let _ = fs::remove_dir_all(path);
+    }
+}
 async fn apply_resource_limits(
     tree: &process_tree::ProcessTree,
     policy: ResourcePolicy,
 ) -> ResourceLimitInfo {
     #[cfg(target_os = "linux")]
     {
-        let Some(path) = tree.cgroup_path().map(std::path::Path::to_path_buf) else {
+        let Some(path) = tree.cgroup_path().map(Path::to_path_buf) else {
             return ResourceLimitInfo {
                 backend: "process_group_fallback".into(),
                 applied: false,
@@ -647,37 +725,7 @@ async fn apply_resource_limits(
                 detail: "No delegated cgroup v2 is available; OS hard limits were not applied".into(),
             };
         };
-
-        let memory = policy.job_memory_max_bytes.to_string();
-        let cpu = policy.job_cpu_quota.to_string();
-        let pids = policy.job_pids_max.to_string();
-
-        let memory_result = tokio::fs::write(path.join("memory.max"), memory.as_bytes()).await;
-        let cpu_result = tokio::fs::write(path.join("cpu.max"), cpu.as_bytes()).await;
-        let pids_result = tokio::fs::write(path.join("pids.max"), pids.as_bytes()).await;
-
-        let mut applied = Vec::new();
-        let mut failed = Vec::new();
-        if memory_result.is_ok() { applied.push("memory.max"); } else { failed.push("memory.max"); }
-        if cpu_result.is_ok() { applied.push("cpu.max"); } else { failed.push("cpu.max"); }
-        if pids_result.is_ok() { applied.push("pids.max"); } else { failed.push("pids.max"); }
-
-        ResourceLimitInfo {
-            backend: "linux_cgroup_v2".into(),
-            applied: failed.is_empty(),
-            memory_max: memory_result.ok().map(|_| memory),
-            cpu_max: cpu_result.ok().map(|_| cpu),
-            pids_max: pids_result.ok().map(|_| pids),
-            detail: if failed.is_empty() {
-                format!("Applied cgroup controls: {}", applied.join(", "))
-            } else {
-                format!(
-                    "Partial cgroup controls. Applied: {}; unavailable/denied: {}",
-                    applied.join(", "),
-                    failed.join(", ")
-                )
-            },
-        }
+        write_cgroup_controls(&path, &policy).await
     }
 
     #[cfg(not(target_os = "linux"))]
