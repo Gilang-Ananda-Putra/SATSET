@@ -29,7 +29,7 @@ pub struct ResourcePolicy {
     pub max_concurrent_jobs: usize,
     pub max_outstanding_jobs: usize,
     pub job_memory_max_bytes: u64,
-    pub job_cpu_quota: &'static str,
+    pub job_cpu_quota: String,
     pub job_pids_max: u32,
 }
 
@@ -41,7 +41,7 @@ impl Default for ResourcePolicy {
             max_concurrent_jobs: 2,
             max_outstanding_jobs: 10,
             job_memory_max_bytes: DEFAULT_JOB_MEMORY_MAX_BYTES,
-            job_cpu_quota: DEFAULT_JOB_CPU_QUOTA,
+            job_cpu_quota: DEFAULT_JOB_CPU_QUOTA.to_string(),
             job_pids_max: DEFAULT_JOB_PIDS_MAX,
         }
     }
