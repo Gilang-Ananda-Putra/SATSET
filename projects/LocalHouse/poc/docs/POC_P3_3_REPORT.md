@@ -89,6 +89,9 @@ Catatan platform:
 
 ## Status
 
+Format audit workflow saat ini masih non-blocking. Status sukses pada step format audit tidak membuktikan bahwa `cargo fmt --all -- --check` bersih. Normalisasi dan penegakan format sebagai gate wajib masih perlu dilakukan terpisah.
+
+
 - [x] BestEffort tetap menjadi default.
 - [x] Strict mode tersedia melalui builder API.
 - [x] Requirement memory, CPU, dan process-count dapat dipilih secara eksplisit.
@@ -98,7 +101,7 @@ Catatan platform:
 - [x] Unit test mencakup kondisi applied, unavailable, failed, not-supported, parsial, dan requirement kosong.
 - [x] Integration test platform-specific ditambahkan untuk macOS.
 - [ ] Verifikasi telemetry OS-level dan stress exhaustion nyata (dilanjutkan pada POC-P3.4).
-- [ ] CI lintas platform selesai dan seluruh job hijau.
+- [x] CI run [#86](https://github.com/Gilang-Ananda-Putra/SATSET/actions/runs/53231873297) lulus pada Ubuntu, Windows, dan macOS (Clippy serta Tests).
 
 ## Kesimpulan
 
