@@ -66,6 +66,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: projects/LocalHouse/poc
+      - name: Build Unix process-group guardian
+        run: cargo build --bin localhouse-process-guardian
       - name: Verify Linux cgroup v2 memory quota
         env:
           LOCALHOUSE_RUN_RESOURCE_STRESS: "1"
