@@ -187,7 +187,15 @@ The regular matrix must continue to compile, lint, and test on Ubuntu, Windows, 
 
 The test is a direct verification of the process-tree guard's drop behavior under task abort. It does not prove that a detached guardian exists, that the entire server can crash safely, or that all process-group escape cases are contained.
 
-GitHub Actions verification for this test is pending. The owner-process crash tests and guardian protocol remain unimplemented.
+### CI verification: run #113
+
+- Commit: `7070baab0975322c6710cf636e652fd66549e7b4`
+- Run: https://github.com/Gilang-Ananda-Putra/SATSET/actions/runs/53251315601
+- Overall conclusion: `success`.
+- Ubuntu, Windows, and macOS compile/Clippy/test matrix jobs: all `success`.
+- Linux cgroup and Windows Job Object stress jobs: both workflow jobs `success`. The Linux stress tests can still report a safe SKIP when delegated cgroup v2 is unavailable; workflow success alone is not Linux quota-exhaustion proof.
+
+P3.5.1 task-abort integration test is therefore verified on all three CI OS runners. The owner-process crash tests and guardian protocol remain unimplemented.
 
 ## Implementation sequencing
 
