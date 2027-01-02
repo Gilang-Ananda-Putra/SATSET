@@ -1280,9 +1280,9 @@ mod resource_control_tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn linux_cgroup_counter_parser_reads_keyed_values_and_deltas() {
-        let memory_events = "low 0\nhigh 1\nmax 4\nome 2\nome_kill 1\n";
-        let pids_events = "max 3\n";
-        let cpu_stat = "usage_usec 9000\nuser_usec 8000\nsystem_usec 1000\n";
+        let memory_events = ["low 0", "high 1", "max 4", "oom 2", "oom_kill 1"].join("\n");
+        let pids_events = ["max 3"].join("\n");
+        let cpu_stat = ["usage_usec 9000", "user_usec 8000", "system_usec 1000"].join("\n");
 
         assert_eq!(parse_cgroup_counter(memory_events, "max"), Some(4));
         assert_eq!(parse_cgroup_counter(memory_events, "oom"), Some(2));
