@@ -1,7 +1,9 @@
+use std::process::ExitCode;
+
+#[cfg(unix)]
 use std::{
     env,
     io::{self, Read, Write},
-    process::ExitCode,
 };
 
 #[cfg(unix)]
