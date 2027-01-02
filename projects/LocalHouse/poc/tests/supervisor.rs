@@ -370,9 +370,6 @@ async fn shutdown_deadline_expiry_reports_error_and_background_cleanup_finishes(
 }
 
 #[tokio::test]
-
-
-#[tokio::test]
 async fn shutdown_deadline_error_does_not_leave_a_grandchild_running() {
     let supervisor = ProcessSupervisor::new(worker_path(), 1, 1, Duration::from_secs(20));
     let marker = marker_path("shutdown-deadline-tree");
@@ -400,6 +397,7 @@ async fn shutdown_deadline_error_does_not_leave_a_grandchild_running() {
     );
 }
 
+#[tokio::test]
 async fn resource_policy_exposes_bounded_defaults() {
     let supervisor = ProcessSupervisor::new(worker_path(), 3, 4, Duration::from_secs(5));
     let policy = supervisor.resource_policy();
