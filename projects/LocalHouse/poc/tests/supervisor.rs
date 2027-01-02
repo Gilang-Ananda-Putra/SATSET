@@ -663,3 +663,86 @@ async fn aborting_task_drops_process_tree_and_kills_descendants() {
         "grandchild survived after the task-owned process tree was dropped"
     );
 }
+
+
+/// EOF on the private guardian lease must kill the anchored process group.
+/// The guardian is a group member, so the PGID stays reserved until the kill.
+#[cfg(unix)]
+#[tokio::test]
+async fn guardian_lease_eof_kills_worker_and_grandchild_process_group() {
+    use std::process::Stdio;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        process::Command,
+    };
+
+    use localhouse_rust_poc::guardian::ProcessGroupGuardian;
+
+    let marker = marker_path("guardian-lease-eof");
+    let marker_arg = marker.to_string_lossy().into_owned();
+    let mut command = Command::new(worker_path());
+    command
+        .args([
+            "--spawn-grandchild-marker",
+            marker_arg.as_str(),
+            "--parent-duration-ms",
+            "5000",
+            "--grandchild-delay-ms",
+            "1200",
+            "--wait-for-release",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .process_group(0);
+
+    let mut worker = command.spawn().expect("spawn worker process group");
+    let worker_pid = worker.id().expect("worker PID");
+    let mut guardian = ProcessGroupGuardian::spawn(worker_pid)
+        .await
+        .expect("guardian should join and acknowledge the worker process group");
+
+    let mut release = worker.stdin.take().expect("worker release pipe");
+    release.write_all(b"R").await.expect("release worker");
+    release.shutdown().await.expect("close worker release pipe");
+    drop(release);
+
+    let stdout = worker.stdout.take().expect("worker stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+    timeout(Duration::from_secs(5), reader.read_line(&mut line))
+        .await
+        .expect("worker should announce descendant startup")
+        .expect("read worker output");
+    assert!(
+        line.contains("Grandchild spawned"),
+        "worker did not start its descendant: {line}"
+    );
+
+    guardian.close_lease();
+
+    let worker_status = timeout(Duration::from_secs(3), worker.wait())
+        .await
+        .expect("worker should be killed after lease EOF")
+        .expect("wait for worker");
+    assert!(
+        worker_status.code().is_none(),
+        "worker exited normally instead of being killed: {worker_status}"
+    );
+
+    let guardian_status = timeout(Duration::from_secs(3), guardian.wait())
+        .await
+        .expect("guardian should be killed as a member of its anchored group")
+        .expect("wait for guardian");
+    assert!(
+        guardian_status.code().is_none(),
+        "guardian should be terminated by the process-group kill: {guardian_status}"
+    );
+
+    sleep(Duration::from_millis(1500)).await;
+    assert!(
+        !marker.exists(),
+        "grandchild survived after the guardian lease was closed"
+    );
+}
