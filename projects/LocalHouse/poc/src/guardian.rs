@@ -134,7 +134,8 @@ mod unix {
             ));
         }
         Ok(path)
-    }}
+    }
+}
 
 #[cfg(unix)]
 pub use unix::ProcessGroupGuardian;
