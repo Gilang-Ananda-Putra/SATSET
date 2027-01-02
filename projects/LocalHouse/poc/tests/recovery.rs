@@ -1,7 +1,7 @@
 use std::{net::SocketAddr, path::{Path, PathBuf}, process::Stdio, time::Duration};
 
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
     process::{Child, Command},
     time::{sleep, timeout},
@@ -278,6 +278,8 @@ async fn repeated_abrupt_server_exits_clean_concurrent_jobs() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn opt_in_linux_cgroup_owner_crash_recovery_is_swept_on_startup() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
     if std::env::var("LOCALHOUSE_RUN_CGROUP_RECOVERY").as_deref() != Ok("1") {
         println!(
             "SKIP: set LOCALHOUSE_RUN_CGROUP_RECOVERY=1 inside a delegated cgroup v2 scope to run this host-specific test"
