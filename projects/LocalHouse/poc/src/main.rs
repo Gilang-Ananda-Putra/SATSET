@@ -29,14 +29,28 @@ async fn main() {
             get(|| async { Json(json!({"status": "ok", "service": "localhouse-poc"})) }),
         )
         .route("/jobs/demo", axum::routing::post(submit_demo))
-        .route("/jobs/{id}", get(get_job).delete(cancel_job))
-        .with_state(supervisor);
+        .route("/jobs/{id}", get(get_job).delete(cancel_job));
+
+    // Test-only process-tree probe route. It is not mounted in normal runs.
+    if std::env::var("LOCALHOUSE_ENABLE_TEST_ENDPOINTS").as_deref() == Ok("1") {
+        app = app.route("/jobs/test-tree", axum::routing::post(submit_test_tree));
+    }
+    let app = app.with_state(supervisor);
 
     // This POC has no authentication or HTTPS. Keep it on loopback only.
-    let address = SocketAddr::from(([127, 0, 0, 1], 8787));
+    let default_address = SocketAddr::from(([127, 0, 0, 1], 8787));
+    let address = match std::env::var("LOCALHOUSE_BIND_ADDR") {
+        Ok(value) => {
+            let parsed = value.parse::<SocketAddr>().expect("valid LOCALHOUSE_BIND_ADDR");
+            assert!(parsed.ip().is_loopback(), "LocalHouse POC must bind to loopback");
+            parsed
+        }
+        Err(_) => default_address,
+    };
     let listener = tokio::net::TcpListener::bind(address)
         .await
         .expect("bind loopback server");
+    let address = listener.local_addr().expect("read bound server address");
     tracing::info!(%address, "LocalHouse POC server started");
 
     let server = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal());
@@ -86,6 +100,45 @@ async fn shutdown_signal() {
 async fn shutdown_signal() {
     if let Err(error) = tokio::signal::ctrl_c().await {
         tracing::warn!(%error, "failed to listen for Ctrl+C");
+    }
+}
+
+async fn submit_test_tree(
+    State(supervisor): State<ProcessSupervisor>,
+    Json(input): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let marker_path = input
+        .get("marker_path")
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .ok_or_else(|| {
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "marker_path is required"})),
+            )
+        })?;
+    let parent_duration_ms = input
+        .get("parent_duration_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(8_000)
+        .clamp(100, 30_000);
+    let grandchild_delay_ms = input
+        .get("grandchild_delay_ms")
+        .and_then(Value::as_u64)
+        .unwrap_or(2_000)
+        .clamp(100, 20_000);
+
+    match supervisor
+        .submit_tree_probe(marker_path, parent_duration_ms, grandchild_delay_ms)
+        .await
+    {
+        Ok(job) => Ok(Json(json!({
+            "id": job.id,
+            "status": job.status,
+            "containment": job.containment
+        }))),
+        Err(error) => Err(map_error(error)),
     }
 }
 
