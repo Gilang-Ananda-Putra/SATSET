@@ -51,6 +51,25 @@ async fn wait_for_terminal(
     .expect("job should reach a terminal state")
 }
 
+
+async fn wait_for_running(
+    supervisor: &ProcessSupervisor,
+    id: Uuid,
+) -> localhouse_rust_poc::supervisor::JobRecord {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(record) = supervisor.get(id).await
+                && record.status == JobStatus::Running
+            {
+                return record;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("job should reach the running state")
+}
+
 #[tokio::test]
 async fn completes_and_reports_progress() {
     let supervisor = ProcessSupervisor::new(worker_path(), 1, 2, Duration::from_secs(3));
@@ -235,6 +254,118 @@ async fn shutdown_drains_queued_jobs_too() {
 }
 
 #[tokio::test]
+
+
+#[tokio::test]
+async fn queue_capacity_recovers_after_a_job_reaches_terminal_state() {
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 1, Duration::from_secs(20));
+
+    let first = supervisor.submit_demo(10_000, 10).await.unwrap();
+    wait_for_running(&supervisor, first.id).await;
+
+    let second = supervisor.submit_demo(10_000, 10).await.unwrap();
+    assert_eq!(supervisor.outstanding_jobs().await, 2);
+    assert!(matches!(
+        supervisor.submit_demo(10_000, 10).await,
+        Err(SubmitError::QueueFull)
+    ));
+
+    supervisor.cancel(first.id).await.unwrap();
+    let first_finished = wait_for_terminal(&supervisor, first.id).await;
+    assert_eq!(first_finished.status, JobStatus::Cancelled);
+    assert_eq!(supervisor.outstanding_jobs().await, 1);
+
+    let replacement = supervisor.submit_demo(10_000, 10).await.unwrap();
+    assert_eq!(supervisor.outstanding_jobs().await, 2);
+
+    supervisor.shutdown(Duration::from_secs(5)).await.unwrap();
+    assert!(supervisor.get(second.id).await.unwrap().status.is_terminal());
+    assert!(
+        supervisor
+            .get(replacement.id)
+            .await
+            .unwrap()
+            .status
+            .is_terminal()
+    );
+    assert_eq!(supervisor.outstanding_jobs().await, 0);
+}
+
+#[tokio::test]
+async fn concurrent_shutdown_calls_share_one_drain() {
+    let supervisor = ProcessSupervisor::new(worker_path(), 2, 2, Duration::from_secs(20));
+    let mut jobs = Vec::with_capacity(4);
+
+    for _ in 0..4 {
+        jobs.push(supervisor.submit_demo(10_000, 10).await.unwrap());
+    }
+
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let mut running = 0;
+            for job in &jobs {
+                if supervisor
+                    .get(job.id)
+                    .await
+                    .is_some_and(|record| record.status == JobStatus::Running)
+                {
+                    running += 1;
+                }
+            }
+            if running == 2 {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("both concurrent worker slots should become active");
+
+    let shutdown_a = supervisor.clone();
+    let shutdown_b = supervisor.clone();
+    let shutdown_c = supervisor.clone();
+    let (first, second, third, fourth) = tokio::join!(
+        supervisor.shutdown(Duration::from_secs(5)),
+        shutdown_a.shutdown(Duration::from_secs(5)),
+        shutdown_b.shutdown(Duration::from_secs(5)),
+        shutdown_c.shutdown(Duration::from_secs(5)),
+    );
+
+    assert!(first.is_ok(), "first shutdown caller: {first:?}");
+    assert!(second.is_ok(), "second shutdown caller: {second:?}");
+    assert!(third.is_ok(), "third shutdown caller: {third:?}");
+    assert!(fourth.is_ok(), "fourth shutdown caller: {fourth:?}");
+
+    for job in jobs {
+        let finished = wait_for_terminal(&supervisor, job.id).await;
+        assert_eq!(finished.status, JobStatus::Cancelled);
+    }
+    assert_eq!(supervisor.outstanding_jobs().await, 0);
+    assert!(supervisor.is_shutting_down());
+}
+
+#[tokio::test]
+async fn shutdown_deadline_expiry_reports_error_and_background_cleanup_finishes() {
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 1, Duration::from_secs(20));
+    let job = supervisor.submit_demo(10_000, 10).await.unwrap();
+    wait_for_running(&supervisor, job.id).await;
+
+    let result = supervisor.shutdown(Duration::ZERO).await;
+    assert!(
+        matches!(result, Err(SubmitError::ShuttingDown)),
+        "zero shutdown deadline should report expiration: {result:?}"
+    );
+    assert!(supervisor.is_shutting_down());
+    assert!(matches!(
+        supervisor.submit_demo(100, 1).await,
+        Err(SubmitError::ShuttingDown)
+    ));
+
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+    assert_eq!(finished.status, JobStatus::Cancelled);
+    assert_eq!(supervisor.outstanding_jobs().await, 0);
+}
+
 async fn resource_policy_exposes_bounded_defaults() {
     let supervisor = ProcessSupervisor::new(worker_path(), 3, 4, Duration::from_secs(5));
     let policy = supervisor.resource_policy();
@@ -250,13 +381,15 @@ async fn resource_policy_exposes_bounded_defaults() {
 }
 
 #[tokio::test]
-async fn output_floods_do_not_deadlock_and_stderr_excerpt_is_bounded() {
+async fn large_output_streams_do_not_deadlock_and_stderr_excerpt_is_bounded() {
     use localhouse_rust_poc::supervisor::MAX_STDERR_BYTES;
 
-    let supervisor = ProcessSupervisor::new(worker_path(), 1, 1, Duration::from_secs(10));
+    const OUTPUT_BYTES: usize = 16 * 1024 * 1024;
+
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 1, Duration::from_secs(15));
 
     let job = supervisor
-        .submit_output_flood(2 * 1024 * 1024, 2 * 1024 * 1024)
+        .submit_output_flood(OUTPUT_BYTES, OUTPUT_BYTES)
         .await
         .unwrap();
 
