@@ -2,7 +2,7 @@
 
 ## Status
 
-**P3.5.1 and P3.5.2 implemented and verified in GitHub Actions. P3.5 is not complete.** The Unix process-group guardian, its pre-release handshake, lease-loss behavior, and task-abort behavior pass the current Ubuntu/macOS/Windows CI matrix. Forced termination of the entire LocalHouse server process has not yet been tested. Linux delegated-cgroup owner-crash recovery and Windows Job Object forced-owner-exit evidence also remain open.
+**P3.5.1, P3.5.2, and P3.5.3 implemented and verified in GitHub Actions. P3.5 is not complete.** The task-abort test, Unix guardian lease behavior, and forced termination of a process hosting `ProcessSupervisor` pass on the applicable Ubuntu/macOS/Windows CI runners. The forced-owner test uses a dedicated supervisor-owner fixture, not the Axum `localhouse-server` HTTP executable. Linux delegated-cgroup owner-crash recovery, actual HTTP-server process termination coverage, and concurrent/repeated crash testing remain open.
 
 P3.5 follows the P3 hardening candidate for independent supervisor guardian/recovery after P3.4 established OS resource-enforcement evidence.
 
@@ -22,10 +22,10 @@ Task abort and abrupt server-process exit are separate failure modes. They must 
 
 | Platform/backend | Implemented owner-crash behavior | Remaining verification |
 |---|---|---|
-| Windows Job Object | Existing Job Object kill-on-close behavior remains the native mechanism. No Unix guardian is used. | Forced server-owner exit test is pending. |
+| Windows Job Object | Existing Job Object kill-on-close behavior remains the native mechanism. No Unix guardian is used. The supervisor-owner fixture was forcibly terminated and its worker/grandchild did not write the marker (CI #139). | Actual `localhouse-server` HTTP executable termination path and repeated/concurrent owner-crash tests remain open. |
 | Linux delegated cgroup v2 | Existing cgroup resource enforcement and startup stale-cgroup sweep remain in place. P3.5.2 guardian is not used for this backend. | Verify recovery on a host with delegated cgroup v2; distinguish cgroup recovery from process-group fallback. |
-| Linux process-group fallback | Per-job guardian joins the worker's process group, anchors its PGID, and kills the group when its private lease reaches EOF or receives unexpected input. | Forced server-owner exit test is pending. Descendants that leave the original group can escape. |
-| macOS process group | Uses the same per-job guardian lease and process-group anchor as the Unix fallback. | Forced server-owner exit test is pending. Descendants that leave the original group can escape. |
+| Linux process-group fallback | Per-job guardian joins the worker's process group, anchors its PGID, and kills the group when its private lease reaches EOF or receives unexpected input. Forced supervisor-owner process exit stopped the worker tree in CI #139. | Actual `localhouse-server` HTTP executable termination path and repeated/concurrent tests remain open. Descendants that leave the original group can escape. |
+| macOS process group | Uses the same per-job guardian lease and process-group anchor as the Unix fallback. Forced supervisor-owner process exit stopped the worker tree in CI #139. | Actual `localhouse-server` HTTP executable termination path and repeated/concurrent tests remain open. Descendants that leave the original group can escape. |
 
 The guardian does not make a process-group backend equivalent to a cgroup or Job Object. A descendant that deliberately creates a new session/process group may still escape a process-group-only recovery mechanism.
 
@@ -35,7 +35,7 @@ The guardian does not make a process-group backend equivalent to a cgroup or Job
 |---|---|
 | Graceful server shutdown | Stop admission, cancel jobs, close each tree, then allow guardian processes to exit and be reaped. |
 | Job task abort or panic while server remains alive | Dropping the guardian lease triggers group cleanup; the task-abort integration test checks that descendants do not survive to write their marker. |
-| Abrupt server termination | Guardian lease EOF should trigger cleanup of the anchored process group. The full server-owner-exit scenario is not yet directly tested. |
+| Abrupt supervisor-owner termination | The forced owner fixture terminates the process that owns `ProcessSupervisor`; guardian lease EOF or Job Object handle close must stop the worker tree. This passed in CI #139 on the process-group backends and Windows. The Axum server executable itself is not yet the fixture. |
 | Guardian exits unexpectedly while server remains alive | Supervisor observes guardian exit, closes the worker tree, and marks the job Failed. |
 | Guardian setup or readiness failure | The supervisor closes the worker release channel, cleans the process tree, records failure, and does not release the workload. |
 | Server restart | Linux stale-cgroup startup recovery remains a separate mechanism and needs host-specific validation. |
@@ -104,8 +104,10 @@ The server, worker fixture, and `localhouse-process-guardian` must be deployed f
 
 - `aborting_task_drops_process_tree_and_kills_descendants`: aborts the Tokio task owning the process-tree guard and checks that the grandchild does not write its delayed marker.
 - `guardian_lease_eof_kills_worker_and_grandchild_process_group`: starts a worker and grandchild in one process group, starts the guardian in that same group, confirms readiness, closes the lease, and checks that the worker, guardian, and grandchild are terminated before the delayed marker can be written.
+- `abrupt_owner_process_exit_stops_worker_and_grandchild`: starts the dedicated `localhouse-owner-crash-fixture`, waits until its `ProcessSupervisor` reports an active grandchild, then forcibly terminates the owner process. The test verifies that the delayed grandchild marker is not written on Linux process-group fallback, macOS process group, and Windows Job Object.
+- If a Linux host selects delegated cgroup v2 instead of process-group fallback, the fixture uses a bounded safe-skip path and cleans up normally. That branch is not counted as cgroup crash-recovery evidence.
 
-The second test verifies the guardian's lease-EOF behavior. It is not a substitute for forcibly terminating the complete LocalHouse server process.
+The forced-owner test verifies the process that owns the `ProcessSupervisor` instance and its native backend handles. It does not launch or kill the Axum `localhouse-server` executable through its HTTP interface; that end-to-end server path remains separate follow-up coverage.
 
 ### CI verification: run #113, P3.5.1
 
@@ -129,6 +131,19 @@ The second test verifies the guardian's lease-EOF behavior. It is not a substitu
 
 The workflow's `cargo fmt --all -- --check` step remains non-blocking. Its success state must not be interpreted as a clean formatting pass.
 
+### CI verification: run #139, P3.5.3
+
+- Commit: `ebfd28a61821ba5a1d8a8d1871cc100a4af7935e`
+- Run: https://github.com/Gilang-Ananda-Putra/SATSET/actions/runs/53253783685
+- Overall conclusion: `success`; all five workflow jobs passed.
+- Ubuntu: Clippy passed; 19 integration tests passed, including `abrupt_owner_process_exit_stops_worker_and_grandchild`. The hosted runner selected Linux process-group fallback, so this verifies the guardian owner-lease path, not delegated cgroup recovery.
+- macOS: Clippy passed; 20 integration tests passed, including forced owner termination, task abort, and guardian lease-EOF.
+- Windows: Clippy passed; 19 integration tests passed, including forced owner termination while the Windows Job Object handle was owned by the supervisor fixture.
+- Windows Job Object memory and active-process stress tests both passed.
+- Linux delegated-cgroup memory and pids stress checks remained safe SKIPs because the hosted runner did not delegate cgroup v2 controllers. The worker remained gated.
+
+The forced-owner fixture process hosts `ProcessSupervisor` directly; it is not the Axum `localhouse-server` HTTP executable. Therefore, the result proves the supervisor-owner process and its backend handle/lease behavior, not shutdown of an in-flight HTTP request through the full server entry point.
+
 ## Acceptance criteria
 
 - [x] Task-abort cleanup has an integration test distinct from owner-process crash tests (CI #113, all three OS runners).
@@ -139,9 +154,10 @@ The workflow's `cargo fmt --all -- --check` step remains non-blocking. Its succe
 - [x] Unexpected guardian exit is monitored and causes supervisor tree cleanup.
 - [x] Linux process-group fallback and macOS process-group lease-EOF tests pass on their respective CI runners (CI #133).
 - [x] Existing Windows Job Object stress probes still pass (CI #133).
-- [ ] Force-terminate the whole LocalHouse server after worker release and verify Linux process-group guardian cleanup.
-- [ ] Force-terminate the whole LocalHouse server after worker release and verify macOS process-group guardian cleanup.
-- [ ] Verify Windows Job Object kill-on-close behavior with a forced server-owner exit test.
+- [x] Forcibly terminate the process hosting `ProcessSupervisor` and verify Linux process-group guardian cleanup (CI #139).
+- [x] Forcibly terminate the process hosting `ProcessSupervisor` and verify macOS process-group guardian cleanup (CI #139).
+- [x] Verify Windows Job Object kill-on-close behavior with a forced supervisor-owner exit test (CI #139).
+- [ ] Exercise forced termination through the actual Axum `localhouse-server` executable with an in-flight HTTP job.
 - [ ] Verify Linux delegated-cgroup stale recovery on a host with delegated cgroup v2.
 - [ ] Verify guardian/task cleanup behavior under concurrent jobs and repeated abrupt exits.
 - [ ] Make rustfmt a blocking CI gate after the existing source formatting is normalized.
@@ -154,15 +170,13 @@ The workflow's `cargo fmt --all -- --check` step remains non-blocking. Its succe
 - Claiming equivalent memory, CPU, or process-count enforcement across operating systems.
 - Replacing the existing Strict resource worker-release gate.
 
-## Next implementation step: P3.5.3
+## Next implementation step: P3.5.4
 
-P3.5.1 and P3.5.2 are complete as implemented and CI-verified slices. The next slice is forced owner-process-exit verification:
+P3.5.1, P3.5.2, and P3.5.3 are complete as implemented and CI-verified slices. Remaining work is narrower and platform-specific:
 
-1. Launch a disposable LocalHouse server process.
-2. Submit a worker with a delayed descendant marker.
-3. Wait until the worker confirms the descendant is active.
-4. Terminate the server process without graceful shutdown.
-5. Verify the guardian or native OS backend stops the worker tree before the marker is written.
-6. Repeat for each platform/backend and record separate evidence.
+1. Exercise the actual Axum `localhouse-server` executable with an in-flight HTTP job, then force-terminate the server process.
+2. Validate Linux delegated-cgroup stale recovery on a host that actually delegates cgroup v2 memory/pids controllers.
+3. Add concurrent-job and repeated-crash tests to check that one guardian lease cannot affect another job.
+4. Keep Linux process-group fallback evidence separate from Linux delegated-cgroup evidence.
 
-Linux delegated-cgroup recovery requires a separate delegated-cgroup host test and must not be conflated with process-group guardian verification. Do not mark P3.5 complete until the remaining acceptance criteria have explicit results.
+Do not mark P3.5 complete until these remaining acceptance criteria have explicit results.
