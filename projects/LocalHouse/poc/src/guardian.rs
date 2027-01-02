@@ -114,28 +114,25 @@ mod unix {
 
     fn guardian_executable_path() -> io::Result<PathBuf> {
         let current = std::env::current_exe()?;
-        let mut directory = current.parent().ok_or_else(|| {
-            io::Error::other("current executable has no parent directory")
-        })?;
-        if directory.file_name().is_some_and(|name| name == "deps") {
-            directory = directory.parent().ok_or_else(|| {
-                io::Error::other("test executable directory has no target directory")
-            })?;
+        let name = "localhouse-process-guardian";
+
+        // Cargo integration-test binaries may live several levels below
+        // target/debug (for example target/debug/build/.../out). Search only
+        // ancestors of our own executable directory for the sibling guardian.
+        for directory in current.ancestors() {
+            let candidate = directory.join(name);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
         }
 
-        let name = if cfg!(windows) {
-            "localhouse-process-guardian.exe"
-        } else {
-            "localhouse-process-guardian"
-        };
-        let path = directory.join(name);
-        if !path.is_file() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("process guardian executable not found at {}", path.display()),
-            ));
-        }
-        Ok(path)
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            format!(
+                "process guardian executable not found in an ancestor of {}",
+                current.display()
+            ),
+        ))
     }
 }
 
