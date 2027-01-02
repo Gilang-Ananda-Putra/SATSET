@@ -51,7 +51,6 @@ async fn wait_for_terminal(
     .expect("job should reach a terminal state")
 }
 
-
 async fn wait_for_running(
     supervisor: &ProcessSupervisor,
     id: Uuid,
@@ -254,9 +253,6 @@ async fn shutdown_drains_queued_jobs_too() {
 }
 
 #[tokio::test]
-
-
-#[tokio::test]
 async fn queue_capacity_recovers_after_a_job_reaches_terminal_state() {
     let supervisor = ProcessSupervisor::new(worker_path(), 1, 1, Duration::from_secs(20));
 
@@ -279,7 +275,14 @@ async fn queue_capacity_recovers_after_a_job_reaches_terminal_state() {
     assert_eq!(supervisor.outstanding_jobs().await, 2);
 
     supervisor.shutdown(Duration::from_secs(5)).await.unwrap();
-    assert!(supervisor.get(second.id).await.unwrap().status.is_terminal());
+    assert!(
+        supervisor
+            .get(second.id)
+            .await
+            .unwrap()
+            .status
+            .is_terminal()
+    );
     assert!(
         supervisor
             .get(replacement.id)
