@@ -56,4 +56,4 @@ A process group can be escaped by a descendant that deliberately creates a new s
 
 ## Crash recovery roadmap
 
-See [POC_P3_5_REPORT.md](docs/POC_P3_5_REPORT.md) for crash recovery status. P3.5.1 task-abort cleanup and P3.5.2 Unix process-group guardian lease are implemented and verified in GitHub Actions #113 and #133. Forced whole-server owner-exit tests, Windows Job Object owner-exit evidence, and Linux delegated-cgroup recovery validation remain open.
+See [POC_P3_5_REPORT.md](docs/POC_P3_5_REPORT.md) for crash recovery status. P3.5.1 task-abort cleanup, P3.5.2 Unix process-group guardian lease, and P3.5.3 forced supervisor-owner exit tests are implemented and verified in GitHub Actions #113, #133, and #139. The owner-exit fixture validates the process hosting `ProcessSupervisor` on Linux process-group fallback, macOS process group, and Windows Job Object. End-to-end termination through the Axum `localhouse-server` entry point and Linux delegated-cgroup recovery validation remain open.
