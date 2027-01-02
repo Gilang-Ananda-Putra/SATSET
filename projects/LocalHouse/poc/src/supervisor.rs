@@ -250,6 +250,7 @@ pub struct ProcessSupervisor {
 enum WaitOutcome {
     Cancelled,
     Finished(std::io::Result<Option<ExitStatus>>),
+    #[cfg(unix)]
     GuardianExited(std::io::Result<ExitStatus>),
 }
 
@@ -747,6 +748,11 @@ impl ProcessSupervisor {
             // an error, the waiting fixture sees EOF and cannot start its workload.
             drop(child.stdin.take());
             let cleanup = tree.close(&mut child).await;
+            #[cfg(unix)]
+            if let Some(guardian) = process_group_guardian.as_mut() {
+                guardian.close_lease();
+                let _ = tokio::time::timeout(Duration::from_secs(2), guardian.wait()).await;
+            }
             let message = match cleanup {
                 Ok(()) => format!("Strict resource enforcement rejected worker; required limits not active: {}", missing.join(", ")),
                 Err(error) => format!("Strict resource enforcement rejected worker; required limits not active: {}; process-tree cleanup failed: {error}", missing.join(", ")),
@@ -762,6 +768,11 @@ impl ProcessSupervisor {
             if let Err(error) = stdin.write_all(b"R").await {
                 tracing::warn!(%error, %id, "failed to release worker after resource setup");
                 let _ = tree.close(&mut child).await;
+                #[cfg(unix)]
+                if let Some(guardian) = process_group_guardian.as_mut() {
+                    guardian.close_lease();
+                    let _ = tokio::time::timeout(Duration::from_secs(2), guardian.wait()).await;
+                }
                 self.update(
                     id,
                     Some(JobStatus::Failed),
@@ -776,6 +787,11 @@ impl ProcessSupervisor {
             let _ = stdin.shutdown().await;
         } else {
             let _ = tree.kill();
+            #[cfg(unix)]
+            if let Some(guardian) = process_group_guardian.as_mut() {
+                guardian.close_lease();
+                let _ = tokio::time::timeout(Duration::from_secs(2), guardian.wait()).await;
+            }
             self.update(
                 id,
                 Some(JobStatus::Failed),
@@ -998,16 +1014,19 @@ impl ProcessSupervisor {
                 None,
                 format!("Process-tree cleanup failed: {error}"),
             ),
+            #[cfg(unix)]
             (WaitOutcome::GuardianExited(Ok(status)), Ok(())) => (
                 JobStatus::Failed,
                 status.code(),
                 format!("Process-group guardian exited before the worker tree settled: {status}"),
             ),
+            #[cfg(unix)]
             (WaitOutcome::GuardianExited(Err(error)), _) => (
                 JobStatus::Failed,
                 None,
                 format!("Process-group guardian wait failed: {error}"),
             ),
+            #[cfg(unix)]
             (WaitOutcome::GuardianExited(Ok(status)), Err(error)) => (
                 JobStatus::Failed,
                 status.code(),
