@@ -73,6 +73,9 @@ Tanpa environment variable tersebut, kedua test langsung dilewati dan tidak menj
 
 ## Keterbatasan bukti
 
+Linux supervisor sekarang membaca `memory.events`, `pids.events`, dan `cpu.stat` setelah worker selesai tetapi sebelum process tree/cgroup ditutup. Nilai disimpan pada `resource_limits.detail` sebagai snapshot diagnostik. Counter yang tidak dapat dibaca ditandai `unavailable`; pembacaan ini belum membuktikan bahwa setiap kenaikan counter disebabkan oleh probe tertentu, sehingga perlu dibandingkan dengan nilai baseline dan hasil probe pada host uji.
+
+
 - Test memory dan process-count bersifat opt-in dan belum dijalankan oleh CI reguler.
 - Test behavioral belum membaca counter kernel Linux seperti `memory.events`, `pids.events`, atau `cpu.stat`.
 - Implementasi Windows belum mengambil Job Object accounting seperti peak job memory dan active process count.
@@ -88,7 +91,8 @@ Tanpa environment variable tersebut, kedua test langsung dilewati dan tidak menj
 - [x] Test hanya menjalankan stress workload ketika `LOCALHOUSE_RUN_RESOURCE_STRESS=1`.
 - [ ] Jalankan opt-in tests pada disposable Linux host dengan delegated cgroup v2.
 - [ ] Jalankan opt-in tests pada disposable Windows host yang mendukung nested Job Object.
-- [ ] Tambahkan pembacaan cgroup v2 counters untuk bukti kernel-level.
+- [x] Tambahkan pembacaan cgroup v2 counters (`memory.events`, `pids.events`, `cpu.stat`) sebelum cgroup dibersihkan.
+- [ ] Jalankan probe pada delegated cgroup v2 dan cocokkan perubahan counter dengan workload.
 - [ ] Tambahkan Windows Job Object accounting verification.
 - [ ] Tambahkan test RLIMIT_CPU dengan batas CPU-time rendah yang dapat dikonfigurasi.
 - [ ] Seluruh platform-specific stress tests selesai.
