@@ -40,9 +40,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: projects/LocalHouse/poc
-      - name: Format audit (non-blocking until source formatting is normalized)
+      - name: Format check
         run: cargo fmt --all -- --check
-        continue-on-error: true
       - name: Clippy
         run: cargo clippy --all-targets -- -D warnings
       - name: Tests
@@ -138,36 +137,3 @@ jobs:
         env:
           LOCALHOUSE_RUN_RESOURCE_STRESS: "1"
         run: cargo test --test supervisor opt_in_process_count_quota_rejects_excess_children -- --exact --nocapture
-
-  normalize-rustfmt:
-    name: Normalize LocalHouse Rust formatting (one-off)
-    if: github.event_name == 'push' && contains(github.event.head_commit.message, '[normalize-localhouse-rustfmt]')
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    defaults:
-      run:
-        working-directory: projects/LocalHouse/poc
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install pinned Rust formatter
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: 1.101.0
-          components: rustfmt
-      - name: Apply rustfmt to the POC crate
-        run: cargo fmt --all
-      - name: Verify rustfmt output
-        run: cargo fmt --all -- --check
-      - name: Commit formatted Rust sources
-        shell: bash
-        run: |
-          if git -C "$GITHUB_WORKSPACE" diff --quiet -- projects/LocalHouse/poc; then
-            echo "Rust sources already match rustfmt."
-            exit 0
-          fi
-          git -C "$GITHUB_WORKSPACE" config user.name "github-actions[bot]"
-          git -C "$GITHUB_WORKSPACE" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git -C "$GITHUB_WORKSPACE" add -- projects/LocalHouse/poc
-          git -C "$GITHUB_WORKSPACE" commit -m "style(localhouse): normalize Rust formatting [skip ci]"
-          git -C "$GITHUB_WORKSPACE" push origin "HEAD:${GITHUB_REF_NAME}"
