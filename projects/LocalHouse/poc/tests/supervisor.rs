@@ -312,3 +312,33 @@ async fn output_floods_do_not_deadlock_and_stderr_excerpt_is_bounded() {
     assert!(excerpt.bytes().all(|byte| byte == b'E'));
     assert_eq!(finished.progress_percent, 100);
 }
+
+
+#[tokio::test]
+async fn bounded_resource_probe_completes_without_exceeding_safe_fixture_limits() {
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 1, Duration::from_secs(5));
+    let job = supervisor.submit_resource_probe(8, 100, 2).await.unwrap();
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+    assert_eq!(finished.status, JobStatus::Completed);
+    assert!(finished.resource_limits.is_some());
+}
+
+/// Destructive-by-design stress verification is opt-in and never runs on ordinary CI.
+/// Run only on a disposable host with sufficient RAM and process capacity.
+#[tokio::test]
+async fn opt_in_resource_exhaustion_probe_reports_enforcement_capability() {
+    if std::env::var("LOCALHOUSE_RUN_RESOURCE_STRESS").as_deref() != Ok("1") {
+        return;
+    }
+
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 0, Duration::from_secs(15));
+    let job = supervisor.submit_resource_probe(1200, 2500, 80).await.unwrap();
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+    let limits = finished.resource_limits.expect("resource capability report");
+
+    // A completed job is not proof of exhaustion enforcement. The backend must
+    // first report that all configured controls were applied.
+    if limits.applied {
+        assert!(limits.memory_max.is_some() || limits.pids_max.is_some(), "{}", limits.detail);
+    }
+}
