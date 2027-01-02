@@ -828,3 +828,185 @@ async fn abrupt_owner_process_exit_stops_worker_and_grandchild() {
         "worker grandchild survived abrupt owner process termination using backend {backend}"
     );
 }
+
+
+/// Exercise the real Axum server entry point, with a test-only HTTP route,
+/// and forcibly terminate the server while an HTTP-submitted process tree runs.
+#[tokio::test]
+async fn abrupt_axum_server_exit_stops_http_submitted_worker_and_grandchild() {
+    use std::{net::SocketAddr, process::Stdio};
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::{TcpListener, TcpStream},
+        process::Command,
+    };
+
+    async fn http_json(
+        address: SocketAddr,
+        method: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> std::io::Result<(u16, serde_json::Value)> {
+        let body = body.unwrap_or("");
+        let request = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let mut stream = TcpStream::connect(address).await?;
+        stream.write_all(request.as_bytes()).await?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await?;
+
+        let response = String::from_utf8_lossy(&response);
+        let (headers, response_body) = response.split_once("\r\n\r\n").ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid HTTP response")
+        })?;
+        let status = headers
+            .lines()
+            .next()
+            .and_then(|line| line.split_whitespace().nth(1))
+            .and_then(|value| value.parse::<u16>().ok())
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "missing HTTP status")
+            })?;
+        let value = serde_json::from_str(response_body).unwrap_or(serde_json::Value::Null);
+        Ok((status, value))
+    }
+
+    // Reserve a loopback port, then release it before launching the server.
+    let reservation = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = reservation.local_addr().unwrap();
+    drop(reservation);
+
+    let mut server_command = Command::new(env!("CARGO_BIN_EXE_localhouse-server"));
+    server_command
+        .env("LOCALHOUSE_BIND_ADDR", address.to_string())
+        .env("LOCALHOUSE_ENABLE_TEST_ENDPOINTS", "1")
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut server = server_command.spawn().expect("spawn LocalHouse Axum server");
+
+    timeout(Duration::from_secs(8), async {
+        loop {
+            if let Ok((200, _)) = http_json(address, "GET", "/health", None).await {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("Axum server should start and answer health checks");
+
+    let marker = marker_path("axum-owner-exit");
+    let payload = serde_json::json!({
+        "marker_path": marker.to_string_lossy(),
+        "parent_duration_ms": 8_000,
+        "grandchild_delay_ms": 2_000
+    })
+    .to_string();
+    let (submit_status, submitted) = http_json(
+        address,
+        "POST",
+        "/jobs/test-tree",
+        Some(&payload),
+    )
+    .await
+    .expect("submit process-tree job through HTTP");
+    assert_eq!(submit_status, 200, "HTTP submit response: {submitted}");
+    let job_id = submitted["id"].as_str().expect("submitted job id");
+
+    let record = timeout(Duration::from_secs(8), async {
+        loop {
+            if let Ok((200, job)) = http_json(
+                address,
+                "GET",
+                &format!("/jobs/{job_id}"),
+                None,
+            )
+            .await
+            {
+                if job["message"] == "Grandchild spawned" {
+                    break job;
+                }
+                if job["status"] == "failed" {
+                    panic!("HTTP-submitted job failed before descendant startup: {job}");
+                }
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("HTTP-submitted worker should confirm that its grandchild is active");
+
+    let backend = record["containment"]["backend"]
+        .as_str()
+        .unwrap_or("unknown");
+
+    #[cfg(target_os = "linux")]
+    if backend == "linux_cgroup_v2" {
+        let (cancel_status, _) = http_json(
+            address,
+            "DELETE",
+            &format!("/jobs/{job_id}"),
+            None,
+        )
+        .await
+        .expect("cancel cgroup job before safe skip");
+        assert_eq!(cancel_status, 202);
+        let terminal = timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok((200, job)) = http_json(
+                    address,
+                    "GET",
+                    &format!("/jobs/{job_id}"),
+                    None,
+                )
+                .await
+                    && matches!(
+                        job["status"].as_str(),
+                        Some("cancelled" | "completed" | "failed" | "timed_out")
+                    )
+                {
+                    break;
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await;
+        assert!(terminal.is_ok(), "cgroup job should be cleaned before safe skip");
+        assert!(!marker.exists(), "safe-skip cancellation must stop the grandchild");
+        server.kill().await.expect("stop idle test server after cgroup safe skip");
+        let _ = server.wait().await;
+        println!("SKIP: delegated cgroup v2 Axum owner-crash recovery needs a separate host-specific test");
+        return;
+    }
+
+    #[cfg(target_os = "linux")]
+    assert_eq!(backend, "unix_process_group");
+    #[cfg(target_os = "macos")]
+    assert_eq!(backend, "unix_process_group");
+    #[cfg(windows)]
+    assert_eq!(backend, "windows_job_object");
+
+    server
+        .kill()
+        .await
+        .expect("forcibly terminate the real Axum server process");
+    let status = timeout(Duration::from_secs(5), server.wait())
+        .await
+        .expect("Axum server process should terminate")
+        .expect("wait for terminated Axum server");
+    assert!(
+        !status.success(),
+        "Axum server should not shut down gracefully: {status}"
+    );
+
+    sleep(Duration::from_millis(2_500)).await;
+    assert!(
+        !marker.exists(),
+        "HTTP-submitted worker grandchild survived abrupt Axum server termination using backend {backend}"
+    );
+}
