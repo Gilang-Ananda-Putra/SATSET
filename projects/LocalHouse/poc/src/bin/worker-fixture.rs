@@ -152,7 +152,7 @@ async fn main() -> ExitCode {
         unsafe {
             let previous = libc::signal(
                 libc::SIGXCPU,
-                handle_sigxcpu as libc::sighandler_t,
+                handle_sigxcpu as *const () as libc::sighandler_t,
             );
             if previous == libc::SIG_ERR {
                 eprintln!("failed to install SIGXCPU observer: {}", std::io::Error::last_os_error());
