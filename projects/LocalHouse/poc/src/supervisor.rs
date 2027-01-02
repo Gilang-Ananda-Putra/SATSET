@@ -675,6 +675,13 @@ impl ProcessSupervisor {
             None
         };
 
+        // Persist native capability results before optional recovery setup.
+        // If guardian creation fails, the failed job must still report the
+        // resource controls that were actually applied or unavailable.
+        if let Some(job) = self.inner.lock().await.jobs.get_mut(&id) {
+            job.record.resource_limits = Some(resource_limits.clone());
+        }
+
         // On Unix process-group backends, start a lease-bound guardian while the
         // worker is still waiting for its release byte. Its live group membership
         // anchors the PGID; lease EOF kills the group, including the guardian.
@@ -738,10 +745,6 @@ impl ProcessSupervisor {
             Some(containment.clone()),
         )
         .await;
-        if let Some(job) = self.inner.lock().await.jobs.get_mut(&id) {
-            job.record.resource_limits = Some(resource_limits.clone());
-        }
-
         let missing = missing_required_limits(self.resource_requirements, &resource_limits);
         if !worker_release_allowed(self.enforcement_mode, self.resource_requirements, &resource_limits) {
             // Close the release channel first. Even if process-tree cleanup reports
