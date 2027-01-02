@@ -348,6 +348,54 @@ async fn opt_in_resource_exhaustion_probe_reports_enforcement_capability() {
 }
 
 
+
+/// Real OS quota tests are opt-in because they intentionally approach the
+/// configured 1 GiB memory and 64-process limits. Run only on a disposable host.
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn opt_in_memory_quota_exhaustion_is_observable() {
+    if std::env::var("LOCALHOUSE_RUN_RESOURCE_STRESS").as_deref() != Ok("1") {
+        return;
+    }
+
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 0, Duration::from_secs(30));
+    let job = supervisor.submit_resource_probe(1100, 0, 0).await.unwrap();
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+    let limits = finished.resource_limits.expect("resource capability report");
+
+    if limits.memory_status == ResourceLimitStatus::Applied {
+        assert_eq!(
+            finished.status,
+            JobStatus::Failed,
+            "worker exceeded the configured memory quota but was not stopped: {}",
+            limits.detail
+        );
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+#[tokio::test]
+async fn opt_in_process_count_quota_rejects_excess_children() {
+    if std::env::var("LOCALHOUSE_RUN_RESOURCE_STRESS").as_deref() != Ok("1") {
+        return;
+    }
+
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 0, Duration::from_secs(30));
+    let job = supervisor.submit_resource_probe(0, 0, 80).await.unwrap();
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+    let limits = finished.resource_limits.expect("resource capability report");
+
+    if limits.pids_status == ResourceLimitStatus::Applied {
+        assert_eq!(
+            finished.status,
+            JobStatus::Failed,
+            "worker spawned beyond the configured process quota: {}",
+            limits.detail
+        );
+        assert_eq!(finished.exit_code, Some(9), "fixture must report quota-rejected child spawn");
+    }
+}
+
 #[cfg(target_os = "macos")]
 #[tokio::test]
 async fn strict_mode_rejects_unsupported_memory_before_worker_release() {
