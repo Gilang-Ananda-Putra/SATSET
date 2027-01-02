@@ -28,6 +28,14 @@ cargo test --all-targets
 
 The GitHub Actions workflow runs build/lint/tests on Ubuntu, Windows, and macOS. The format check is temporarily non-blocking while the existing source is normalized; this does not mean formatting is approved.
 
+## Resource enforcement
+
+See [POC_P3_3_REPORT.md](docs/POC_P3_3_REPORT.md) for BestEffort/Strict enforcement modes, per-resource capability reporting, and the cross-platform capability matrix. BestEffort remains the default; Strict only releases a worker when all explicitly required resource limits are reported as applied.
+
+Earlier phase reports:
+- [POC_P3_1_REPORT.md](docs/POC_P3_1_REPORT.md)
+- [POC_P3_2_REPORT.md](docs/POC_P3_2_REPORT.md)
+
 ## Process-tree containment
 
 See [PROCESS_TREE_POC.md](docs/PROCESS_TREE_POC.md) for the backend guarantees and test plan.
