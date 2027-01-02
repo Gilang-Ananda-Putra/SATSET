@@ -42,3 +42,16 @@ Without the opt-in environment variable, the integration test reports a safe ski
 - Test result: `1 passed; 0 failed`.
 
 This proves the stale-cgroup recovery path on a delegated cgroup v2 runner. It does not prove concurrent/repeated abrupt owner crashes on this backend; that remains a separate acceptance item.
+
+
+## Concurrent/repeated owner-crash test
+
+The dedicated workflow also runs this stricter scenario: two independent owners are started concurrently, both are forcibly terminated after their cgroup-backed workers are active, and one stale-cgroup sweep must select at least two stale groups. Neither grandchild may write its delayed marker. The scenario repeats for a second round (four forced owner crashes total).
+
+```bash
+systemd-run --user --scope -p Delegate=yes \
+  env LOCALHOUSE_RUN_CGROUP_RECOVERY=1 \
+  cargo test --test recovery opt_in_linux_cgroup_concurrent_repeated_owner_crashes_are_swept -- --exact --nocapture
+```
+
+The opt-in test rejects any backend other than `linux_cgroup_v2`. Its CI result is tracked separately from the already-passed single-owner run #154.
