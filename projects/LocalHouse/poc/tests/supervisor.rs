@@ -290,6 +290,8 @@ async fn resource_policy_exposes_bounded_defaults() {
     assert_eq!(policy.job_memory_max_bytes, 1024 * 1024 * 1024);
     assert_eq!(policy.job_cpu_quota, "200000 100000");
     assert_eq!(policy.job_pids_max, 64);
+    assert_eq!(policy.macos_cpu_time_soft_limit_secs, 60);
+    assert_eq!(policy.macos_cpu_time_hard_limit_secs, 60);
 }
 
 
@@ -481,6 +483,33 @@ async fn windows_job_object_accounting_reports_worker_usage() {
     assert!(
         accounting.total_user_time_100ns.unwrap_or_default() > 0,
         "user CPU time should be reported: {}",
+        limits.detail
+    );
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn rlimit_cpu_soft_limit_emits_sigxcpu_telemetry() {
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        1,
+        0,
+        Duration::from_secs(15),
+    )
+    .with_macos_cpu_time_limits(2, 4)
+    .expect("valid test RLIMIT_CPU budget");
+
+    let job = supervisor.submit_rlimit_cpu_probe(10_000).await.unwrap();
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+
+    assert_eq!(finished.status, JobStatus::Completed, "{}", finished.message);
+    let limits = finished.resource_limits.expect("resource capability report");
+    assert_eq!(limits.backend, "macos_rlimit_cpu_time");
+    assert_eq!(limits.cpu_status, ResourceLimitStatus::Applied);
+    assert_eq!(limits.cpu_max.as_deref(), Some("2s_soft/4s_hard_cpu_time_budget"));
+    assert!(
+        limits.detail.contains("SIGXCPU"),
+        "OS soft CPU-time signal was not reported: {}",
         limits.detail
     );
 }

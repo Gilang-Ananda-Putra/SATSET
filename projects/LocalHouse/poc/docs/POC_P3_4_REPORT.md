@@ -133,3 +133,27 @@ A Windows-only regular integration test runs a bounded probe (8 MiB, 200 ms CPU 
 - [ ] Run opt-in memory/process-count quota exhaustion probes on a disposable Windows host.
 
 This accounting provides OS-reported usage evidence. It does not by itself prove that each quota caused a particular worker termination; that requires the separate opt-in exhaustion probes and correlated exit/limit evidence.
+
+
+## P3.4.3: macOS RLIMIT_CPU Telemetry Verification
+
+The macOS worker launch now uses configurable RLIMIT_CPU soft and hard CPU-time limits. Defaults remain 60 seconds for both limits, preserving the previous POC behavior. The policy can set a lower pair for controlled verification; values must satisfy 1 <= soft <= hard <= 86400 seconds.
+
+A dedicated probe installs a SIGXCPU handler in the worker, starts a bounded CPU busy-loop, and exits that loop when the OS delivers the soft-limit signal. The worker then emits a JSON Lines marker with rlimit_cpu_signal: SIGXCPU. The supervisor captures that marker in resource_limits.detail. The integration test uses a 2-second soft limit and 4-second hard limit with a 10-second requested burn, so a passing result demonstrates that the soft-limit signal arrived and was handled before the hard limit.
+
+Important distinctions:
+- RLIMIT_CPU measures cumulative CPU time, not elapsed wall-clock time and not CPU percentage/throughput.
+- The default 60/60-second budget is unchanged.
+- The 2/4-second budget is test-only configuration for the integration probe.
+- The SIGXCPU telemetry is a worker-observed OS signal. It is not a kernel accounting counter, and it does not provide aggregate CPU-time usage for every descendant.
+- macOS still has no aggregate memory or process-count quota in this backend.
+
+### Status
+
+- [x] Make macOS RLIMIT_CPU soft/hard values configurable while preserving 60/60-second defaults.
+- [x] Preserve deserialization of ResourcePolicy JSON created before these fields existed.
+- [x] Add a bounded worker probe that handles and reports SIGXCPU.
+- [x] Store the observed OS signal in the job resource-limit detail.
+- [x] Add a macOS-only integration test using a 2s soft / 4s hard CPU-time budget.
+- [ ] Verify the macOS integration test in GitHub Actions.
+- [ ] Verify the same signal behavior on a physical macOS host.

@@ -26,6 +26,7 @@ pub const DEFAULT_JOB_CPU_QUOTA: &str = "200000 100000";
 pub const DEFAULT_JOB_PIDS_MAX: u32 = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ResourcePolicy {
     pub max_progress_line_bytes: usize,
     pub max_stderr_bytes: usize,
@@ -34,6 +35,10 @@ pub struct ResourcePolicy {
     pub job_memory_max_bytes: u64,
     pub job_cpu_quota: String,
     pub job_pids_max: u32,
+    /// macOS RLIMIT_CPU soft CPU-time limit in seconds.
+    pub macos_cpu_time_soft_limit_secs: u64,
+    /// macOS RLIMIT_CPU hard CPU-time limit in seconds.
+    pub macos_cpu_time_hard_limit_secs: u64,
 }
 
 impl Default for ResourcePolicy {
@@ -46,6 +51,8 @@ impl Default for ResourcePolicy {
             job_memory_max_bytes: DEFAULT_JOB_MEMORY_MAX_BYTES,
             job_cpu_quota: DEFAULT_JOB_CPU_QUOTA.to_string(),
             job_pids_max: DEFAULT_JOB_PIDS_MAX,
+            macos_cpu_time_soft_limit_secs: 60,
+            macos_cpu_time_hard_limit_secs: 60,
         }
     }
 }
@@ -311,6 +318,27 @@ impl ProcessSupervisor {
         ]).await
     }
 
+    /// POC-only macOS RLIMIT_CPU probe. The worker reports SIGXCPU when the OS
+    /// delivers the soft CPU-time limit signal and exits before the hard limit.
+    pub async fn submit_rlimit_cpu_probe(
+        &self,
+        cpu_burn_ms: u64,
+    ) -> Result<JobRecord, SubmitError> {
+        if cpu_burn_ms == 0 || cpu_burn_ms > 10_000 {
+            return Err(SubmitError::InvalidDuration);
+        }
+        self.submit_args(vec![
+            "--cpu-burn-ms".into(),
+            cpu_burn_ms.to_string(),
+            "--observe-cpu-limit-signal".into(),
+            "--duration-ms".into(),
+            "100".into(),
+            "--steps".into(),
+            "1".into(),
+        ])
+        .await
+    }
+
     /// POC-only bounded resource stress probe. Callers must opt in explicitly.
     pub async fn submit_resource_probe(
         &self,
@@ -426,6 +454,21 @@ impl ProcessSupervisor {
 
     pub fn resource_policy(&self) -> ResourcePolicy {
         self.policy.clone()
+    }
+
+    /// Configure the macOS RLIMIT_CPU CPU-time budget.
+    /// The soft limit must be non-zero and the hard limit must not be lower.
+    pub fn with_macos_cpu_time_limits(
+        mut self,
+        soft_limit_secs: u64,
+        hard_limit_secs: u64,
+    ) -> Result<Self, &'static str> {
+        if soft_limit_secs == 0 || hard_limit_secs < soft_limit_secs || hard_limit_secs > 86_400 {
+            return Err("RLIMIT_CPU requires 1 <= soft <= hard <= 86400 seconds");
+        }
+        self.policy.macos_cpu_time_soft_limit_secs = soft_limit_secs;
+        self.policy.macos_cpu_time_hard_limit_secs = hard_limit_secs;
+        Ok(self)
     }
 
     /// BestEffort preserves historical behavior; Strict fails closed before worker release.
@@ -562,11 +605,13 @@ impl ProcessSupervisor {
             use std::os::unix::process::CommandExt;
             // RLIMIT_CPU is inherited by descendants and is installed in the
             // forked child before exec, so the worker cannot run outside it.
+            let soft_limit_secs = self.policy.macos_cpu_time_soft_limit_secs;
+            let hard_limit_secs = self.policy.macos_cpu_time_hard_limit_secs;
             unsafe {
-                command.as_std_mut().pre_exec(|| {
+                command.as_std_mut().pre_exec(move || {
                     let limit = libc::rlimit {
-                        rlim_cur: 60,
-                        rlim_max: 60,
+                        rlim_cur: soft_limit_secs as libc::rlim_t,
+                        rlim_max: hard_limit_secs as libc::rlim_t,
                     };
                     if libc::setrlimit(libc::RLIMIT_CPU, &limit) == 0 {
                         Ok(())
@@ -703,6 +748,14 @@ impl ProcessSupervisor {
                                         value.get("message").and_then(|v| v.as_str())
                                     {
                                         job.record.message = message.to_owned();
+                                    }
+                                    if let Some(signal) =
+                                        value.get("rlimit_cpu_signal").and_then(|v| v.as_str())
+                                        && let Some(limits) = job.record.resource_limits.as_mut()
+                                    {
+                                        limits.detail.push_str(&format!(
+                                            "; worker observed OS RLIMIT_CPU signal: {signal}"
+                                        ));
                                     }
                                 }
                             }
@@ -917,14 +970,25 @@ async fn apply_resource_limits(tree: &process_tree::ProcessTree, policy: Resourc
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = (tree, policy);
+        let _ = tree;
         ResourceLimitInfo {
-            backend: "macos_rlimit_cpu_time".into(), applied: true,
-            memory_max: None, cpu_max: Some("60_seconds_cpu_time_budget".into()), pids_max: None,
+            backend: "macos_rlimit_cpu_time".into(),
+            applied: true,
+            memory_max: None,
+            cpu_max: Some(format!(
+                "{}s_soft/{}s_hard_cpu_time_budget",
+                policy.macos_cpu_time_soft_limit_secs,
+                policy.macos_cpu_time_hard_limit_secs
+            )),
+            pids_max: None,
             memory_status: ResourceLimitStatus::NotSupported,
             cpu_status: ResourceLimitStatus::Applied,
             pids_status: ResourceLimitStatus::NotSupported,
-            detail: "RLIMIT_CPU is enforced before exec and inherited by descendants; macOS has no aggregate memory or process-count quota in this backend".into(),
+            detail: format!(
+                "RLIMIT_CPU configured before exec and inherited by descendants: soft={}s, hard={}s CPU time; macOS backend has no aggregate memory or process-count quota",
+                policy.macos_cpu_time_soft_limit_secs,
+                policy.macos_cpu_time_hard_limit_secs
+            ),
             accounting: None,
         }
     }
@@ -1288,6 +1352,23 @@ mod resource_limit_compatibility_tests {
         assert_eq!(report.cpu_status, ResourceLimitStatus::Unavailable);
         assert_eq!(report.pids_status, ResourceLimitStatus::Unavailable);
         assert!(report.accounting.is_none());
+    }
+
+    #[test]
+    fn legacy_resource_policy_deserializes_with_default_macos_cpu_budget() {
+        let legacy = r#"{
+            "max_progress_line_bytes": 16384,
+            "max_stderr_bytes": 262144,
+            "max_concurrent_jobs": 2,
+            "max_outstanding_jobs": 10,
+            "job_memory_max_bytes": 1073741824,
+            "job_cpu_quota": "200000 100000",
+            "job_pids_max": 64
+        }"#;
+
+        let policy: ResourcePolicy = serde_json::from_str(legacy).unwrap();
+        assert_eq!(policy.macos_cpu_time_soft_limit_secs, 60);
+        assert_eq!(policy.macos_cpu_time_hard_limit_secs, 60);
     }
 
     #[test]

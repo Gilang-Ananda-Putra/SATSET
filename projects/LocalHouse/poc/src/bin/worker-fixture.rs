@@ -9,6 +9,17 @@ use std::{
 use serde_json::json;
 use tokio::time::sleep;
 
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(target_os = "macos")]
+static CPU_LIMIT_SIGNAL_RECEIVED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
+extern "C" fn handle_sigxcpu(_signal: libc::c_int) {
+    CPU_LIMIT_SIGNAL_RECEIVED.store(true, Ordering::Relaxed);
+}
+
 #[tokio::main]
 async fn main() -> ExitCode {
     let mut duration_ms = 3_000_u64;
@@ -23,12 +34,16 @@ async fn main() -> ExitCode {
     let mut memory_mib = 0_usize;
     let mut cpu_burn_ms = 0_u64;
     let mut child_probe_count = 0_usize;
+    let mut observe_cpu_limit_signal = false;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--wait-for-release" => {
                 wait_for_release = true;
+            }
+            "--observe-cpu-limit-signal" => {
+                observe_cpu_limit_signal = true;
             }
             "--memory-mib" => {
                 let Some(value) = args.next().and_then(|v| v.parse::<usize>().ok()) else {
@@ -132,6 +147,25 @@ async fn main() -> ExitCode {
         }
     }
 
+    if observe_cpu_limit_signal {
+        #[cfg(target_os = "macos")]
+        unsafe {
+            let previous = libc::signal(
+                libc::SIGXCPU,
+                handle_sigxcpu as libc::sighandler_t,
+            );
+            if previous == libc::SIG_ERR {
+                eprintln!("failed to install SIGXCPU observer: {}", std::io::Error::last_os_error());
+                return ExitCode::from(10);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            eprintln!("--observe-cpu-limit-signal is supported only on macOS");
+            return ExitCode::from(2);
+        }
+    }
+
     if memory_mib > 0 {
         let mut blocks = Vec::with_capacity(memory_mib);
         for _ in 0..memory_mib {
@@ -146,8 +180,34 @@ async fn main() -> ExitCode {
     if cpu_burn_ms > 0 {
         let until = std::time::Instant::now() + Duration::from_millis(cpu_burn_ms);
         let mut value = 0_u64;
-        while std::time::Instant::now() < until { value = value.wrapping_mul(1664525).wrapping_add(1013904223); }
-        println!("{}", json!({"probe":"cpu","elapsed_ms":cpu_burn_ms,"checksum":value}));
+        while std::time::Instant::now() < until {
+            #[cfg(target_os = "macos")]
+            if observe_cpu_limit_signal
+                && CPU_LIMIT_SIGNAL_RECEIVED.load(Ordering::Relaxed)
+            {
+                break;
+            }
+            value = value.wrapping_mul(1664525).wrapping_add(1013904223);
+        }
+        #[cfg(target_os = "macos")]
+        let signal_observed = observe_cpu_limit_signal
+            && CPU_LIMIT_SIGNAL_RECEIVED.load(Ordering::Relaxed);
+        #[cfg(not(target_os = "macos"))]
+        let signal_observed = false;
+
+        if signal_observed {
+            println!(
+                "{}",
+                json!({
+                    "probe": "cpu",
+                    "elapsed_ms": cpu_burn_ms,
+                    "checksum": value,
+                    "rlimit_cpu_signal": "SIGXCPU"
+                })
+            );
+        } else {
+            println!("{}", json!({"probe":"cpu","elapsed_ms":cpu_burn_ms,"checksum":value}));
+        }
         let _ = std::io::stdout().flush();
     }
     if child_probe_count > 0 {
