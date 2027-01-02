@@ -658,7 +658,9 @@ impl ProcessSupervisor {
             }
         };
 
-        let mut containment = ContainmentInfo::from(tree.containment());
+        let containment = ContainmentInfo::from(tree.containment());
+        #[cfg(unix)]
+        let mut containment = containment;
         #[cfg(windows)]
         let (mut resource_limits, windows_job_guard) =
             apply_windows_job_limits(&child, &self.policy);
