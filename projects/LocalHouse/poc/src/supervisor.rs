@@ -151,6 +151,22 @@ pub struct ResourceLimitInfo {
     #[serde(default)]
     pub pids_status: ResourceLimitStatus,
     pub detail: String,
+    #[serde(default)]
+    pub accounting: Option<ResourceAccountingInfo>,
+}
+
+/// OS-reported lifetime accounting for a supervised job.
+/// Windows currently populates these values from Job Object queries.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ResourceAccountingInfo {
+    pub peak_job_memory_bytes: Option<u64>,
+    pub active_processes: Option<u32>,
+    pub total_processes: Option<u32>,
+    pub terminated_processes: Option<u32>,
+    pub page_faults: Option<u32>,
+    /// CPU time is reported in 100-nanosecond units by Windows.
+    pub total_user_time_100ns: Option<u64>,
+    pub total_kernel_time_100ns: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -580,10 +596,12 @@ impl ProcessSupervisor {
 
         let containment = ContainmentInfo::from(tree.containment());
         #[cfg(windows)]
-        let (resource_limits, _windows_job_guard) =
+        let (mut resource_limits, windows_job_guard) =
             apply_windows_job_limits(&child, &self.policy);
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
         let mut resource_limits = apply_resource_limits(&tree, self.policy.clone()).await;
+        #[cfg(all(not(windows), not(target_os = "linux")))]
+        let resource_limits = apply_resource_limits(&tree, self.policy.clone()).await;
         self.update(
             id,
             None,
@@ -741,6 +759,20 @@ impl ProcessSupervisor {
             }
         }
 
+        // Query Windows accounting while the supervisor-owned Job Object handle
+        // is still alive. Process-tree cleanup can close its own containment
+        // handle and remove remaining descendants.
+        #[cfg(windows)]
+        if let Some(job_handle) = windows_job_guard.as_ref() {
+            let (accounting, detail) = read_windows_job_accounting(job_handle);
+            resource_limits.accounting = accounting;
+            resource_limits.detail.push_str("; ");
+            resource_limits.detail.push_str(&detail);
+            if let Some(job) = self.inner.lock().await.jobs.get_mut(&id) {
+                job.record.resource_limits = Some(resource_limits.clone());
+            }
+        }
+
         // The tree remains owned by this task across select cancellation.
         // Closing it kills any descendants even if the root exited normally.
         let cleanup_result = tree.close(&mut child).await;
@@ -843,6 +875,7 @@ async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> Resource
         } else {
             format!("Partial cgroup controls. Applied: {}; failed/unavailable: {}", applied_names.join(", "), failed_names.join(", "))
         },
+        accounting: None,
     }
 }
 
@@ -877,6 +910,7 @@ async fn apply_resource_limits(tree: &process_tree::ProcessTree, policy: Resourc
                 cpu_status: ResourceLimitStatus::Unavailable,
                 pids_status: ResourceLimitStatus::Unavailable,
                 detail: "No delegated cgroup v2 is available; OS hard limits were not applied".into(),
+                accounting: None,
             };
         };
         write_cgroup_controls(&path, &policy).await
@@ -891,6 +925,7 @@ async fn apply_resource_limits(tree: &process_tree::ProcessTree, policy: Resourc
             cpu_status: ResourceLimitStatus::Applied,
             pids_status: ResourceLimitStatus::NotSupported,
             detail: "RLIMIT_CPU is enforced before exec and inherited by descendants; macOS has no aggregate memory or process-count quota in this backend".into(),
+            accounting: None,
         }
     }
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -903,8 +938,76 @@ async fn apply_resource_limits(tree: &process_tree::ProcessTree, policy: Resourc
             cpu_status: ResourceLimitStatus::NotSupported,
             pids_status: ResourceLimitStatus::NotSupported,
             detail: "Hard per-job CPU/RAM/process quotas are not implemented for this platform".into(),
+            accounting: None,
         }
     }
+}
+
+
+#[cfg(windows)]
+fn read_windows_job_accounting(
+    job: &std::os::windows::io::OwnedHandle,
+) -> (Option<ResourceAccountingInfo>, String) {
+    use std::{mem::size_of, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::{
+        Foundation::HANDLE,
+        System::JobObjects::{
+            JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
+            QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+        },
+    };
+
+    let raw_job = job.as_raw_handle() as HANDLE;
+    let mut basic = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    let basic_ok = unsafe {
+        QueryInformationJobObject(
+            raw_job,
+            JobObjectBasicAccountingInformation,
+            (&mut basic as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        ) != 0
+    };
+    let basic_error = (!basic_ok).then(|| std::io::Error::last_os_error().to_string());
+
+    let mut extended = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    let extended_ok = unsafe {
+        QueryInformationJobObject(
+            raw_job,
+            JobObjectExtendedLimitInformation,
+            (&mut extended as *mut JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            std::ptr::null_mut(),
+        ) != 0
+    };
+    let extended_error = (!extended_ok).then(|| std::io::Error::last_os_error().to_string());
+
+    let accounting = ResourceAccountingInfo {
+        peak_job_memory_bytes: extended_ok.then_some(extended.PeakJobMemoryUsed as u64),
+        active_processes: basic_ok.then_some(basic.ActiveProcesses),
+        total_processes: basic_ok.then_some(basic.TotalProcesses),
+        terminated_processes: basic_ok.then_some(basic.TotalTerminatedProcesses),
+        page_faults: basic_ok.then_some(basic.TotalPageFaultCount),
+        total_user_time_100ns: basic_ok.then(|| u64::try_from(basic.TotalUserTime).unwrap_or(0)),
+        total_kernel_time_100ns: basic_ok.then(|| u64::try_from(basic.TotalKernelTime).unwrap_or(0)),
+    };
+    let any_query_succeeded = basic_ok || extended_ok;
+
+    let detail = format!(
+        "Windows Job Object accounting: PeakJobMemoryUsed={} bytes; ActiveProcesses={}; TotalProcesses={}; TotalTerminatedProcesses={}; TotalPageFaultCount={}; TotalUserTime100ns={}; TotalKernelTime100ns={}; basic_query={}; extended_query={}",
+        accounting.peak_job_memory_bytes.map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting.active_processes.map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting.total_processes.map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting.terminated_processes.map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting.page_faults.map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting.total_user_time_100ns.map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting.total_kernel_time_100ns.map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        basic_error.map_or_else(|| "ok".into(), |error| format!("failed: {error}")),
+        extended_error.map_or_else(|| "ok".into(), |error| format!("failed: {error}")),
+    );
+
+    (any_query_succeeded.then_some(accounting), detail)
 }
 
 
@@ -930,6 +1033,7 @@ fn apply_windows_job_limits(child: &tokio::process::Child, policy: &ResourcePoli
         cpu_status: ResourceLimitStatus::Failed,
         pids_status: ResourceLimitStatus::Failed,
         detail,
+        accounting: None,
     };
     let unavailable = |detail: String| ResourceLimitInfo {
         backend: "windows_job_object".into(), applied: false,
@@ -938,6 +1042,7 @@ fn apply_windows_job_limits(child: &tokio::process::Child, policy: &ResourcePoli
         cpu_status: ResourceLimitStatus::Unavailable,
         pids_status: ResourceLimitStatus::Unavailable,
         detail,
+        accounting: None,
     };
     let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if raw_job.is_null() {
@@ -990,6 +1095,7 @@ fn apply_windows_job_limits(child: &tokio::process::Child, policy: &ResourcePoli
             cpu_status: ResourceLimitStatus::Applied,
             pids_status: ResourceLimitStatus::Applied,
             detail: format!("Windows Job Object limits applied before worker release: {} bytes job commit, 50% CPU hard cap, {} active processes", policy.job_memory_max_bytes, policy.job_pids_max),
+            accounting: None,
         },
         Some(job),
     )
@@ -1065,6 +1171,7 @@ mod enforcement_policy_tests {
             cpu_status: cpu,
             pids_status: pids,
             detail: "synthetic capability report".into(),
+            accounting: None,
         }
     }
 
@@ -1180,6 +1287,7 @@ mod resource_limit_compatibility_tests {
         assert_eq!(report.memory_status, ResourceLimitStatus::Unavailable);
         assert_eq!(report.cpu_status, ResourceLimitStatus::Unavailable);
         assert_eq!(report.pids_status, ResourceLimitStatus::Unavailable);
+        assert!(report.accounting.is_none());
     }
 
     #[test]

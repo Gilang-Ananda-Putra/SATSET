@@ -100,3 +100,36 @@ Linux supervisor sekarang membaca `memory.events`, `pids.events`, dan `cpu.stat`
 ## Kesimpulan
 
 POC-P3.4 menambahkan behavioral probes untuk dua quota yang benar-benar tersedia pada Linux cgroup v2 dan Windows Job Object. Penambahan test ini belum berarti OS-level enforcement sudah terbukti di semua host: test harus dijalankan secara opt-in pada host yang mendukung backend terkait, lalu dilengkapi dengan kernel/OS accounting telemetry. macOS tetap memiliki cakupan yang lebih sempit karena backend saat ini hanya menerapkan RLIMIT_CPU 60 detik.
+
+
+## P3.4.2: Windows Job Object Accounting Verification
+
+Windows now queries the supervisor-owned Job Object after the worker wait completes and before process-tree cleanup or Job Object handle release. The snapshot is stored in the structured resource_limits.accounting field and summarized in resource_limits.detail.
+
+Accounting fields captured from the OS:
+
+| Field | Meaning |
+|---|---|
+| peak_job_memory_bytes | Peak committed memory used by all processes in the Job Object |
+| active_processes | Processes still active at snapshot time |
+| total_processes | Total processes associated with the Job Object during its lifetime |
+| terminated_processes | Processes terminated because of Job Object limit violations |
+| page_faults | Total page faults for processes in the job |
+| total_user_time_100ns | Aggregate user-mode CPU time in 100-nanosecond units |
+| total_kernel_time_100ns | Aggregate kernel-mode CPU time in 100-nanosecond units |
+
+The basic accounting query and extended-limit query are independent. If one query fails, successfully retrieved fields remain available and the failure is recorded in detail. If both fail, accounting remains null; capability setup status is not silently changed.
+
+A Windows-only regular integration test runs a bounded probe (8 MiB, 200 ms CPU burn, two short-lived child processes) and checks that peak job memory, total process count, and user CPU time are reported. This is a telemetry smoke test, not a destructive quota-exhaustion test. The 1 GiB memory and 64-process limit exhaustion tests remain opt-in.
+
+### Status
+
+- [x] Query JOBOBJECT_BASIC_ACCOUNTING_INFORMATION.
+- [x] Query JOBOBJECT_EXTENDED_LIMIT_INFORMATION for peak job memory.
+- [x] Capture accounting before process-tree cleanup and Job Object handle release.
+- [x] Expose the snapshot as backward-compatible structured JSON.
+- [x] Add a bounded Windows integration test for accounting values.
+- [ ] Verify the Windows integration test in GitHub Actions.
+- [ ] Run opt-in memory/process-count quota exhaustion probes on a disposable Windows host.
+
+This accounting provides OS-reported usage evidence. It does not by itself prove that each quota caused a particular worker termination; that requires the separate opt-in exhaustion probes and correlated exit/limit evidence.

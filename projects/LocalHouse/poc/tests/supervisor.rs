@@ -447,3 +447,40 @@ async fn strict_mode_accepts_supported_cpu_only_requirement_on_macos() {
     assert_eq!(limits.memory_status, ResourceLimitStatus::NotSupported);
     assert_eq!(limits.pids_status, ResourceLimitStatus::NotSupported);
 }
+
+#[cfg(windows)]
+#[tokio::test]
+async fn windows_job_object_accounting_reports_worker_usage() {
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        1,
+        0,
+        Duration::from_secs(10),
+    );
+    let job = supervisor.submit_resource_probe(8, 200, 2).await.unwrap();
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+
+    assert_eq!(finished.status, JobStatus::Completed, "{}", finished.message);
+    let limits = finished.resource_limits.expect("resource capability report");
+    assert_eq!(limits.backend, "windows_job_object");
+    assert!(limits.applied, "{}", limits.detail);
+
+    let accounting = limits
+        .accounting
+        .expect("Windows Job Object accounting snapshot should be present");
+    assert!(
+        accounting.peak_job_memory_bytes.unwrap_or_default() > 0,
+        "peak job memory should be reported: {}",
+        limits.detail
+    );
+    assert!(
+        accounting.total_processes.unwrap_or_default() >= 3,
+        "worker and two probe children should be counted: {}",
+        limits.detail
+    );
+    assert!(
+        accounting.total_user_time_100ns.unwrap_or_default() > 0,
+        "user CPU time should be reported: {}",
+        limits.detail
+    );
+}
