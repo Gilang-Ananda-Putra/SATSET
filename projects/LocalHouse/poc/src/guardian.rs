@@ -66,7 +66,7 @@ mod unix {
                 io::Error::other("guardian readiness pipe was not created")
             })?;
 
-            let mut reader = Buf_reader::new(stdout);
+            let mut reader = BufReader::new(stdout);
             let mut line = String::new();
             let ready = timeout(READY_TIMEOUT, reader.read_line(&mut line)).await;
             let expected = format!("{PROTOCOL_READY_PREFIX}{pgid}");
@@ -134,11 +134,7 @@ mod unix {
             ));
         }
         Ok(path)
-    }
-
-    // Keep the type alias local to avoid importing a browser-style helper.
-    type Buf_reader<R> = BufReader<R>;
-}
+    }}
 
 #[cfg(unix)]
 pub use unix::ProcessGroupGuardian;
