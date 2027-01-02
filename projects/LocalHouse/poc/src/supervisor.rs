@@ -588,7 +588,7 @@ impl ProcessSupervisor {
             id,
             None,
             None,
-            Some(format!("Worker started using {}", containment.backend)),
+            Some(format!("Worker prepared using {}", containment.backend)),
             None,
             Some(containment.clone()),
         )
@@ -599,6 +599,9 @@ impl ProcessSupervisor {
 
         let missing = missing_required_limits(self.resource_requirements, &resource_limits);
         if !worker_release_allowed(self.enforcement_mode, self.resource_requirements, &resource_limits) {
+            // Close the release channel first. Even if process-tree cleanup reports
+            // an error, the waiting fixture sees EOF and cannot start its workload.
+            drop(child.stdin.take());
             let cleanup = tree.close(&mut child).await;
             let message = match cleanup {
                 Ok(()) => format!("Strict resource enforcement rejected worker; required limits not active: {}", missing.join(", ")),
