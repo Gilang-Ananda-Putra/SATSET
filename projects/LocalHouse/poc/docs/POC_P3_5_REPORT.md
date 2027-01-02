@@ -58,16 +58,16 @@ The test suite must simulate owner termination, not merely call the regular canc
 
 ### 1. Independent guardian lease
 
-On Unix platforms that use process groups, the server starts a small guardian process in a separate session/process group. The guardian receives a private inherited control pipe from the server.
+A per-job guardian is started as an additional member of the worker's process group, using a private inherited control pipe as its lease. It is deliberately not placed in a separate process group: while the guardian remains a member, the worker PGID cannot disappear and be reused for an unrelated process group. On lease EOF or invalid control data, the guardian sends SIGKILL to the whole group, including itself. This avoids retaining a stale numeric PGID after the guardian exits.
 
-- The guardian must not share the server's process group.
-- The guardian must not be exposed through an HTTP or LAN endpoint.
-- The guardian remains alive while the server lease is open.
-- End-of-file on the control pipe means the server owner has disappeared unexpectedly.
-- On lease loss, the guardian terminates only the job trees it has safely registered.
-- Normal server shutdown closes the lease only after the supervisor has completed its drain attempt.
+- The guardian is not exposed through an HTTP or LAN endpoint.
+- The guardian joins the worker's already-created process group before the worker release byte is sent.
+- The guardian validates its actual process group and emits a versioned readiness acknowledgement.
+- End-of-file on the private control pipe means the supervisor owner or job task has lost its lease.
+- On lease loss, the guardian kills its own group. Its membership anchors the PGID until the kill syscall is issued.
+- Normal tree cleanup kills the guardian with the rest of the group; the supervisor then reaps the guardian child.
 
-The implementation must verify whether the detached guardian can survive the actual parent termination modes supported by the POC, including forced process termination and terminal/session shutdown. A different process group alone is not proof of process independence.
+This is an anchor-and-lease mechanism, not a separate-session daemon. It protects only members of the original process group. A descendant that deliberately leaves that group remains outside this recovery boundary. The forced owner-process-exit test is still required to verify the actual runtime behavior.
 
 ### 2. Registration before workload release
 
@@ -93,8 +93,8 @@ A process-group number or PID alone is not a sufficient long-lived identity. Num
 
 Before implementation, select and verify an OS-specific identity strategy that prevents the guardian from killing an unrelated process after a stale registration:
 
-- Linux: prefer kernel-held process identity such as pidfds where applicable, and validate cgroup identity before acting on a cgroup path.
-- macOS: use a kernel-backed process observation or another verified identity token; do not rely solely on a numeric PGID retained indefinitely.
+- Linux and macOS process-group fallback: keep the guardian itself inside the target PGID for the entire lease. Never persist a PGID after the guardian exits. The live guardian membership is the identity anchor; it is included in the group kill on lease loss.
+- Linux delegated cgroup v2: use the existing cgroup backend identity and startup sweep separately. The process-group anchor is not claimed to recover descendants that have moved out of the original process group while remaining in the cgroup.
 - Windows: keep the existing Job Object ownership model; a separate Unix-style guardian is not required when the Job Object crash behavior is active.
 
 Registrations need unique lease/job tokens, explicit acknowledgements, bounded message sizes, duplicate handling, and idempotent unregister semantics. Guardian input must never contain executable paths, shell commands, or arbitrary user-controlled process identifiers.
@@ -155,7 +155,7 @@ The regular matrix must continue to compile, lint, and test on Ubuntu, Windows, 
 ## Acceptance criteria
 
 - [ ] Failure classes and cleanup guarantees are represented in the job/guardian status model.
-- [ ] Task-abort cleanup has an integration test distinct from owner-process crash tests.
+- [x] Task-abort cleanup has an integration test distinct from owner-process crash tests (CI #113, all three OS runners).
 - [ ] Unix guardian survives the tested abrupt server termination modes.
 - [ ] Worker registration is acknowledged before release.
 - [ ] Guardian registrations are identity-safe against PID/PGID reuse.
