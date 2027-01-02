@@ -17,6 +17,8 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[cfg(unix)]
+use crate::guardian::ProcessGroupGuardian;
 use crate::process_tree::{self, Backend, Escapes};
 
 pub const MAX_PROGRESS_LINE_BYTES: usize = 16 * 1024;
@@ -83,6 +85,9 @@ pub struct ContainmentInfo {
     pub escapes: String,
     pub stops_on_owner_crash: bool,
     pub fallback: Option<String>,
+    /// Active owner-crash protection layered on top of the selected containment backend.
+    #[serde(default)]
+    pub owner_crash_guardian: Option<String>,
 }
 
 impl From<child_tree::Containment> for ContainmentInfo {
@@ -104,6 +109,7 @@ impl From<child_tree::Containment> for ContainmentInfo {
             escapes: escapes.into(),
             stops_on_owner_crash: value.stops_on_owner_crash,
             fallback: value.fallback.map(|reason| format!("{reason:?}")),
+            owner_crash_guardian: None,
         }
     }
 }
@@ -244,6 +250,7 @@ pub struct ProcessSupervisor {
 enum WaitOutcome {
     Cancelled,
     Finished(std::io::Result<Option<ExitStatus>>),
+    GuardianExited(std::io::Result<ExitStatus>),
 }
 
 fn missing_required_limits(requirements: ResourceRequirements, limits: &ResourceLimitInfo) -> Vec<&'static str> {
@@ -650,7 +657,7 @@ impl ProcessSupervisor {
             }
         };
 
-        let containment = ContainmentInfo::from(tree.containment());
+        let mut containment = ContainmentInfo::from(tree.containment());
         #[cfg(windows)]
         let (mut resource_limits, windows_job_guard) =
             apply_windows_job_limits(&child, &self.policy);
@@ -663,6 +670,61 @@ impl ProcessSupervisor {
         #[cfg(target_os = "linux")]
         let linux_cgroup_baseline = if let Some(path) = linux_cgroup_path.as_ref() {
             Some(read_cgroup_counters(path).await)
+        } else {
+            None
+        };
+
+        // On Unix process-group backends, start a lease-bound guardian while the
+        // worker is still waiting for its release byte. Its live group membership
+        // anchors the PGID; lease EOF kills the group, including the guardian.
+        #[cfg(unix)]
+        let mut process_group_guardian = if containment.backend == "unix_process_group" {
+            match child.id() {
+                Some(worker_pid) => match ProcessGroupGuardian::spawn(worker_pid).await {
+                    Ok(guardian) => {
+                        containment.stops_on_owner_crash = true;
+                        containment.owner_crash_guardian =
+                            Some("unix_process_group_lease_v1".into());
+                        Some(guardian)
+                    }
+                    Err(error) => {
+                        drop(child.stdin.take());
+                        let cleanup = tree.close(&mut child).await;
+                        let message = match cleanup {
+                            Ok(()) => format!("Process-group guardian setup failed; worker remained gated: {error}"),
+                            Err(cleanup_error) => format!("Process-group guardian setup failed; worker remained gated: {error}; process-tree cleanup failed: {cleanup_error}"),
+                        };
+                        self.update(
+                            id,
+                            Some(JobStatus::Failed),
+                            None,
+                            Some(message),
+                            None,
+                            Some(containment),
+                        ).await;
+                        drop(permit);
+                        return;
+                    }
+                },
+                None => {
+                    drop(child.stdin.take());
+                    let cleanup = tree.close(&mut child).await;
+                    let message = match cleanup {
+                        Ok(()) => "Worker PID unavailable; process-group guardian could not be registered".into(),
+                        Err(error) => format!("Worker PID unavailable; guardian registration failed and tree cleanup failed: {error}"),
+                    };
+                    self.update(
+                        id,
+                        Some(JobStatus::Failed),
+                        None,
+                        Some(message),
+                        None,
+                        Some(containment),
+                    ).await;
+                    drop(permit);
+                    return;
+                }
+            }
         } else {
             None
         };
@@ -813,6 +875,24 @@ impl ProcessSupervisor {
             })
         });
 
+        #[cfg(unix)]
+        let wait_outcome = if let Some(guardian) = process_group_guardian.as_mut() {
+            tokio::select! {
+                _ = &mut cancel_rx => WaitOutcome::Cancelled,
+                result = tree.wait_timeout(&mut child, self.timeout) => {
+                    WaitOutcome::Finished(result)
+                }
+                result = guardian.wait() => WaitOutcome::GuardianExited(result),
+            }
+        } else {
+            tokio::select! {
+                _ = &mut cancel_rx => WaitOutcome::Cancelled,
+                result = tree.wait_timeout(&mut child, self.timeout) => {
+                    WaitOutcome::Finished(result)
+                }
+            }
+        };
+        #[cfg(not(unix))]
         let wait_outcome = tokio::select! {
             _ = &mut cancel_rx => WaitOutcome::Cancelled,
             result = tree.wait_timeout(&mut child, self.timeout) => {
@@ -871,6 +951,18 @@ impl ProcessSupervisor {
         // Closing it kills any descendants even if the root exited normally.
         let cleanup_result = tree.close(&mut child).await;
 
+        #[cfg(unix)]
+        let guardian_exit_observed = matches!(&wait_outcome, WaitOutcome::GuardianExited(_));
+        #[cfg(unix)]
+        if let Some(guardian) = process_group_guardian.as_mut() {
+            // If tree.close timed out, EOF asks the still-live guardian to force
+            // the exact anchored group down. On successful close it is already dead.
+            guardian.close_lease();
+            if !guardian_exit_observed {
+                let _ = tokio::time::timeout(Duration::from_secs(2), guardian.wait()).await;
+            }
+        }
+
         let (outcome, exit_code, message) = match (wait_outcome, cleanup_result) {
             (WaitOutcome::Cancelled, Ok(())) => {
                 let code = child.try_wait().ok().flatten().and_then(|status| status.code());
@@ -905,6 +997,21 @@ impl ProcessSupervisor {
                 JobStatus::Failed,
                 None,
                 format!("Process-tree cleanup failed: {error}"),
+            ),
+            (WaitOutcome::GuardianExited(Ok(status)), Ok(())) => (
+                JobStatus::Failed,
+                status.code(),
+                format!("Process-group guardian exited before the worker tree settled: {status}"),
+            ),
+            (WaitOutcome::GuardianExited(Err(error)), _) => (
+                JobStatus::Failed,
+                None,
+                format!("Process-group guardian wait failed: {error}"),
+            ),
+            (WaitOutcome::GuardianExited(Ok(status)), Err(error)) => (
+                JobStatus::Failed,
+                status.code(),
+                format!("Process-group guardian exited ({status}) and tree cleanup failed: {error}"),
             ),
         };
 
