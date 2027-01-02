@@ -23,10 +23,19 @@ fn worker_path() -> PathBuf {
 
 #[tokio::main]
 async fn main() -> ExitCode {
-    let Some(marker) = env::args_os().nth(1).map(PathBuf::from) else {
-        eprintln!("usage: localhouse-owner-crash-fixture <marker-path>");
+    let mut args = env::args_os().skip(1);
+    let Some(marker) = args.next().map(PathBuf::from) else {
+        eprintln!("usage: localhouse-owner-crash-fixture <marker-path> [--force-cgroup-owner-crash]");
         return ExitCode::from(2);
     };
+    let force_cgroup_owner_crash =
+        args.any(|argument| argument == "--force-cgroup-owner-crash");
+    if force_cgroup_owner_crash
+        && env::var("LOCALHOUSE_RUN_CGROUP_RECOVERY").as_deref() != Ok("1")
+    {
+        eprintln!("--force-cgroup-owner-crash requires LOCALHOUSE_RUN_CGROUP_RECOVERY=1");
+        return ExitCode::from(2);
+    }
 
     let supervisor = ProcessSupervisor::new(
         worker_path(),
@@ -87,7 +96,7 @@ async fn main() -> ExitCode {
     // force-kill this owner and orphan its worker in that environment. Let
     // the grandchild write its marker, then cancel and clean the job normally.
     #[cfg(target_os = "linux")]
-    if backend == "linux_cgroup_v2" {
+    if backend == "linux_cgroup_v2" && !force_cgroup_owner_crash {
         sleep(Duration::from_millis(2_500)).await;
         let _ = supervisor.cancel(submitted.id).await;
         let terminal = timeout(Duration::from_secs(5), async {

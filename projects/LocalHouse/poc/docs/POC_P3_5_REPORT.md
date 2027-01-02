@@ -2,7 +2,7 @@
 
 ## Status
 
-**P3.5.1 through P3.5.4 implemented and verified in GitHub Actions. P3.5 is not fully complete.** Task abort, Unix guardian lease behavior, forced termination of a process hosting `ProcessSupervisor`, and forced termination of the actual Axum `localhouse-server` process with an in-flight HTTP-submitted worker now pass on Ubuntu/macOS/Windows runners. Linux delegated-cgroup owner-crash recovery and concurrent/repeated crash testing remain open.
+**P3.5.1 through P3.5.4 are verified in GitHub Actions. P3.5.5 concurrent/repeated crash tests and an opt-in delegated-cgroup recovery probe are now added; CI verification is pending. P3.5 is not fully complete.** Task abort, Unix guardian lease behavior, forced termination of a process hosting `ProcessSupervisor`, and forced termination of the actual Axum `localhouse-server` process with an in-flight HTTP-submitted worker now pass on Ubuntu/macOS/Windows runners. Linux delegated-cgroup owner-crash recovery and concurrent/repeated crash testing remain open.
 
 P3.5 follows the P3 hardening candidate for independent supervisor guardian/recovery after P3.4 established OS resource-enforcement evidence.
 
@@ -192,12 +192,55 @@ The P3.5.3 forced-owner fixture process hosts `ProcessSupervisor` directly; P3.5
 - Claiming equivalent memory, CPU, or process-count enforcement across operating systems.
 - Replacing the existing Strict resource worker-release gate.
 
-## Next implementation step: P3.5.5
+## P3.5.5: Concurrent Crash Recovery & Delegated-cgroup Validation
 
-P3.5.1 through P3.5.4 are implemented and CI-verified. Remaining work:
+**Implementation status: added; CI verification pending.** P3.5.5 adds integration coverage without changing the existing guardian lease protocol or native containment backends.
 
-1. Validate Linux delegated-cgroup stale recovery on a host that actually delegates cgroup v2 memory/pids controllers.
-2. Add concurrent-job and repeated-crash tests to check that one guardian lease cannot affect another job.
-3. Keep Linux process-group fallback evidence separate from Linux delegated-cgroup evidence.
+### 1. Concurrent job isolation
+
+A new integration test starts two HTTP-submitted jobs under the same Axum server, waits until both grandchildren are active, then cancels only the first job. It verifies that:
+
+- the cancelled job's grandchild never writes its delayed marker;
+- the concurrent sibling continues running and writes its own marker;
+- the sibling can then be cancelled and reaped independently.
+
+This checks per-job containment isolation at the actual supervisor/API boundary, rather than testing two guardian processes only in isolation.
+
+### 2. Repeated abrupt server exits
+
+A second integration test performs two consecutive crash rounds using fresh Axum server processes. The first round has two concurrent HTTP-submitted jobs; the second has one active job. On Linux process-group fallback, macOS process groups, and Windows Job Objects, each server is forcibly terminated and every delayed grandchild marker must remain absent.
+
+If Linux selects delegated cgroup v2, the test cleans up jobs through normal cancellation and explicitly skips forced owner-crash claims. That backend requires the separate stale-cgroup test below.
+
+### 3. Opt-in Linux delegated-cgroup stale recovery test
+
+The owner-crash fixture accepts the flag --force-cgroup-owner-crash only when LOCALHOUSE_RUN_CGROUP_RECOVERY=1 is also present. The opt-in integration test:
+
+1. starts a disposable supervisor owner and waits until its cgroup-backed worker and grandchild are active;
+2. forcibly terminates the owner;
+3. invokes child_tree::linux::sweep_stale_cgroups() from the restarted test process;
+4. requires the sweep to select at least one stale cgroup;
+5. verifies that the grandchild cannot write its delayed marker.
+
+The test safely skips when the environment variable is absent or the host does not select the delegated cgroup backend. A normal GitHub-hosted runner that lacks delegated cgroup v2 is not counted as cgroup recovery evidence.
+
+Run the cgroup-specific test from this directory on a Linux host with a delegated cgroup v2 scope:
+
+~~~bash
+systemd-run --user --scope -p Delegate=yes env LOCALHOUSE_RUN_CGROUP_RECOVERY=1 cargo test --test recovery opt_in_linux_cgroup_owner_crash_recovery_is_swept_on_startup -- --exact --nocapture
+~~~
+
+The child-tree recovery function is designed to sweep cgroups left by dead owners and retries cleanup; it kills remaining members only when the recorded owner and current process share PID and time namespaces. See the [API documentation](https://docs.rs/child-tree/latest/child_tree/linux/fn.sweep_stale_cgroups.html).
+
+### 4. Remaining acceptance criteria
+
+- [x] Concurrent job cancellation leaves a sibling job running and able to complete.
+- [x] Two consecutive abrupt Axum server exits are covered; the first round contains concurrent jobs.
+- [x] A separately gated Linux delegated-cgroup owner-crash recovery test is available.
+- [ ] Run the opt-in stale-cgroup test on a host that actually selects delegated cgroup v2.
+- [ ] Verify concurrent/repeated forced owner crashes on a delegated-cgroup host; process-group fallback results do not satisfy this.
+- [ ] Make rustfmt a blocking CI gate after the existing source formatting is normalized.
+
+P3.5 must remain **not fully complete** until the delegated-cgroup host-specific checks and formatting gate are resolved.
 
 Do not mark P3.5 complete until these remaining acceptance criteria have explicit results.

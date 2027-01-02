@@ -56,4 +56,4 @@ A process group can be escaped by a descendant that deliberately creates a new s
 
 ## Crash recovery roadmap
 
-See [POC_P3_5_REPORT.md](docs/POC_P3_5_REPORT.md) for crash recovery status. P3.5.1 task-abort cleanup, P3.5.2 Unix process-group guardian lease, P3.5.3 forced supervisor-owner exit, and P3.5.4 forced Axum server exit with an in-flight HTTP job are implemented and verified in GitHub Actions #113, #133, #139, and #144. Linux delegated-cgroup recovery validation and concurrent/repeated crash tests remain open.
+See [POC_P3_5_REPORT.md](docs/POC_P3_5_REPORT.md) for crash recovery status. P3.5.1 task-abort cleanup, P3.5.2 Unix process-group guardian lease, P3.5.3 forced supervisor-owner exit, and P3.5.4 forced Axum server exit with an in-flight HTTP job are verified in GitHub Actions #113, #133, #139, and #144. P3.5.5 adds concurrent job-isolation and repeated server-crash tests plus an opt-in Linux delegated-cgroup stale-recovery probe. A delegated-cgroup host run is still required; process-group fallback results are not a substitute.
