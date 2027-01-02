@@ -370,6 +370,36 @@ async fn shutdown_deadline_expiry_reports_error_and_background_cleanup_finishes(
 }
 
 #[tokio::test]
+
+
+#[tokio::test]
+async fn shutdown_deadline_error_does_not_leave_a_grandchild_running() {
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 1, Duration::from_secs(20));
+    let marker = marker_path("shutdown-deadline-tree");
+    let job = supervisor
+        .submit_tree_probe(marker.clone(), 8_000, 1_800)
+        .await
+        .unwrap();
+
+    wait_for_spawned_message(&supervisor, job.id).await;
+
+    let result = supervisor.shutdown(Duration::ZERO).await;
+    assert!(
+        matches!(result, Err(SubmitError::ShuttingDown)),
+        "zero shutdown deadline should be reported to the caller: {result:?}"
+    );
+
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+    assert_eq!(finished.status, JobStatus::Cancelled);
+    assert_eq!(supervisor.outstanding_jobs().await, 0);
+
+    sleep(Duration::from_millis(2_000)).await;
+    assert!(
+        !marker.exists(),
+        "grandchild wrote its marker after shutdown deadline expiry"
+    );
+}
+
 async fn resource_policy_exposes_bounded_defaults() {
     let supervisor = ProcessSupervisor::new(worker_path(), 3, 4, Duration::from_secs(5));
     let policy = supervisor.resource_policy();

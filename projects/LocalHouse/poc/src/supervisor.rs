@@ -494,6 +494,9 @@ impl ProcessSupervisor {
 
     /// Stop accepting new work, cancel active jobs, and await process-tree cleanup.
     pub async fn shutdown(&self, drain_timeout: Duration) -> Result<(), SubmitError> {
+        // This deadline bounds the caller's drain wait, not the lifetime of job cleanup.
+        // Cancellation is dispatched first; each run_job retains its ProcessTree and
+        // continues close() even if this caller returns ShuttingDown.
         self.shutting_down.store(true, Ordering::Release);
         {
             let mut inner = self.inner.lock().await;
@@ -1056,6 +1059,9 @@ impl ProcessSupervisor {
 
         // The tree remains owned by this task across select cancellation.
         // Closing it kills any descendants even if the root exited normally.
+        // child-tree 0.2.7 closes by killing every process held by the tree first,
+        // then waiting for the tree to drain. Keep this cleanup in the job task even
+        // when the outer supervisor shutdown deadline has already expired.
         let cleanup_result = tree.close(&mut child).await;
 
         #[cfg(unix)]
