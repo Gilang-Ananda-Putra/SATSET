@@ -899,9 +899,17 @@ fn apply_windows_job_limits(child: &tokio::process::Child, policy: &ResourcePoli
         pids_status: ResourceLimitStatus::Failed,
         detail,
     };
+    let unavailable = |detail: String| ResourceLimitInfo {
+        backend: "windows_job_object".into(), applied: false,
+        memory_max: None, cpu_max: None, pids_max: None,
+        memory_status: ResourceLimitStatus::Unavailable,
+        cpu_status: ResourceLimitStatus::Unavailable,
+        pids_status: ResourceLimitStatus::Unavailable,
+        detail,
+    };
     let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if raw_job.is_null() {
-        return (failed(format!("CreateJobObjectW failed: {}", std::io::Error::last_os_error())), None);
+        return (unavailable(format!("CreateJobObjectW failed: {}", std::io::Error::last_os_error())), None);
     }
     let job = unsafe { OwnedHandle::from_raw_handle(raw_job as _) };
     let extended = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
