@@ -48,6 +48,33 @@ jobs:
       - name: Tests
         run: cargo test --all-targets
 
+  linux-resource-enforcement:
+    name: Linux cgroup v2 quota stress evidence
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: projects/LocalHouse/poc
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install pinned Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.101.0
+          components: clippy
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: projects/LocalHouse/poc
+      - name: Verify Linux cgroup v2 memory quota
+        env:
+          LOCALHOUSE_RUN_RESOURCE_STRESS: "1"
+        run: cargo test --test supervisor opt_in_memory_quota_exhaustion_is_observable -- --exact --nocapture
+      - name: Verify Linux cgroup v2 process-count quota
+        env:
+          LOCALHOUSE_RUN_RESOURCE_STRESS: "1"
+        run: cargo test --test supervisor opt_in_process_count_quota_rejects_excess_children -- --exact --nocapture
+
   windows-resource-enforcement:
     name: Windows Job Object quota stress evidence
     runs-on: windows-latest

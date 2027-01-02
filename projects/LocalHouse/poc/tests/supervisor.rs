@@ -3,7 +3,6 @@ use std::{path::PathBuf, time::Duration};
 use localhouse_rust_poc::supervisor::{JobStatus, ProcessSupervisor, SubmitError};
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use localhouse_rust_poc::supervisor::ResourceLimitStatus;
-#[cfg(target_os = "macos")]
 use localhouse_rust_poc::supervisor::{ResourceEnforcementMode, ResourceRequirements};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
@@ -360,7 +359,15 @@ async fn opt_in_memory_quota_exhaustion_is_observable() {
         return;
     }
 
-    let supervisor = ProcessSupervisor::new(worker_path(), 1, 0, Duration::from_secs(30));
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 0, Duration::from_secs(30))
+        .with_resource_enforcement(
+            ResourceEnforcementMode::Strict,
+            ResourceRequirements {
+                memory: true,
+                cpu: false,
+                process_count: false,
+            },
+        );
     let job = supervisor.submit_resource_probe(1100, 0, 0).await.unwrap();
     let finished = wait_for_terminal(&supervisor, job.id).await;
     let limits = finished.resource_limits.expect("resource capability report");
@@ -368,7 +375,12 @@ async fn opt_in_memory_quota_exhaustion_is_observable() {
     if limits.memory_status != ResourceLimitStatus::Applied {
         #[cfg(target_os = "linux")]
         {
-            println!("SKIP: delegated cgroup v2 memory controller is unavailable: {}", limits.detail);
+            assert_eq!(finished.status, JobStatus::Failed);
+            assert_eq!(finished.progress_percent, 0, "strict mode must keep the worker gated");
+            println!(
+                "SKIP: delegated cgroup v2 memory controller unavailable; worker was not released: {}",
+                limits.detail
+            );
             return;
         }
         #[cfg(windows)]
@@ -413,7 +425,15 @@ async fn opt_in_process_count_quota_rejects_excess_children() {
         return;
     }
 
-    let supervisor = ProcessSupervisor::new(worker_path(), 1, 0, Duration::from_secs(30));
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 0, Duration::from_secs(30))
+        .with_resource_enforcement(
+            ResourceEnforcementMode::Strict,
+            ResourceRequirements {
+                memory: false,
+                cpu: false,
+                process_count: true,
+            },
+        );
     let job = supervisor.submit_resource_probe(0, 0, 80).await.unwrap();
     let finished = wait_for_terminal(&supervisor, job.id).await;
     let limits = finished.resource_limits.expect("resource capability report");
@@ -421,7 +441,12 @@ async fn opt_in_process_count_quota_rejects_excess_children() {
     if limits.pids_status != ResourceLimitStatus::Applied {
         #[cfg(target_os = "linux")]
         {
-            println!("SKIP: delegated cgroup v2 pids controller is unavailable: {}", limits.detail);
+            assert_eq!(finished.status, JobStatus::Failed);
+            assert_eq!(finished.progress_percent, 0, "strict mode must keep the worker gated");
+            println!(
+                "SKIP: delegated cgroup v2 pids controller unavailable; worker was not released: {}",
+                limits.detail
+            );
             return;
         }
         #[cfg(windows)]

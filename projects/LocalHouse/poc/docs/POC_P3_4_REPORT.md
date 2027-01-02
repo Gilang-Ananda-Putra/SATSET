@@ -188,7 +188,7 @@ The Linux kernel documentation defines memory.events max/oom/oom_kill as memory-
 
 ### Windows disposable-runner stress verification
 
-The GitHub Actions workflow now has a dedicated Windows hosted-runner job. Hosted runners are disposable VMs, and the stress commands are limited to the two bounded quota tests. Each test runs independently with LOCALHOUSE_RUN_RESOURCE_STRESS=1:
+The GitHub Actions workflow now has dedicated Linux and Windows hosted-runner jobs. Both are disposable VMs, and the Linux tests use Strict enforcement requirements so an unavailable delegated cgroup prevents worker release rather than running an uncontrolled memory/process workload. Hosted-runner results must still be read for an explicit SKIP message before being counted as platform evidence. Each test runs independently with LOCALHOUSE_RUN_RESOURCE_STRESS=1:
 
 - Memory: request 1100 MiB against the 1 GiB Job Object limit; require the worker's fallible allocation to be rejected (fixture exit code 11) and PeakJobMemoryUsed to approach the configured limit. A memory commit cap can reject allocations without incrementing TotalTerminatedProcesses.
 - Active processes: request 80 children against the 64-process limit; require fixture exit code 9 and Job Object accounting to observe the process boundary.
