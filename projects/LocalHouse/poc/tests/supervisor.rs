@@ -365,14 +365,37 @@ async fn opt_in_memory_quota_exhaustion_is_observable() {
     let finished = wait_for_terminal(&supervisor, job.id).await;
     let limits = finished.resource_limits.expect("resource capability report");
 
-    if limits.memory_status == ResourceLimitStatus::Applied {
-        assert_eq!(
-            finished.status,
-            JobStatus::Failed,
-            "worker exceeded the configured memory quota but was not stopped: {}",
-            limits.detail
-        );
+    if limits.memory_status != ResourceLimitStatus::Applied {
+        #[cfg(target_os = "linux")]
+        {
+            println!("SKIP: delegated cgroup v2 memory controller is unavailable: {}", limits.detail);
+            return;
+        }
+        #[cfg(windows)]
+        panic!("Windows Job Object memory limit must be applied for this opt-in test: {}", limits.detail);
     }
+
+    assert_eq!(
+        finished.status,
+        JobStatus::Failed,
+        "worker exceeded the configured memory quota but was not stopped: {}",
+        limits.detail
+    );
+    let accounting = limits.accounting.expect("OS memory accounting snapshot");
+    #[cfg(target_os = "linux")]
+    assert!(
+        accounting.linux_memory_max_events_delta.unwrap_or_default() > 0
+            || accounting.linux_memory_oom_events_delta.unwrap_or_default() > 0
+            || accounting.linux_memory_oom_kill_events_delta.unwrap_or_default() > 0,
+        "cgroup memory events did not change across the probe: {}",
+        limits.detail
+    );
+    #[cfg(windows)]
+    assert!(
+        accounting.terminated_processes.unwrap_or_default() > 0,
+        "Job Object did not account a process terminated for a limit violation: {}",
+        limits.detail
+    );
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -387,15 +410,36 @@ async fn opt_in_process_count_quota_rejects_excess_children() {
     let finished = wait_for_terminal(&supervisor, job.id).await;
     let limits = finished.resource_limits.expect("resource capability report");
 
-    if limits.pids_status == ResourceLimitStatus::Applied {
-        assert_eq!(
-            finished.status,
-            JobStatus::Failed,
-            "worker spawned beyond the configured process quota: {}",
-            limits.detail
-        );
-        assert_eq!(finished.exit_code, Some(9), "fixture must report quota-rejected child spawn");
+    if limits.pids_status != ResourceLimitStatus::Applied {
+        #[cfg(target_os = "linux")]
+        {
+            println!("SKIP: delegated cgroup v2 pids controller is unavailable: {}", limits.detail);
+            return;
+        }
+        #[cfg(windows)]
+        panic!("Windows Job Object active-process limit must be applied for this opt-in test: {}", limits.detail);
     }
+
+    assert_eq!(
+        finished.status,
+        JobStatus::Failed,
+        "worker spawned beyond the configured process quota: {}",
+        limits.detail
+    );
+    assert_eq!(finished.exit_code, Some(9), "fixture must report quota-rejected child spawn");
+    let accounting = limits.accounting.expect("OS process-count accounting snapshot");
+    #[cfg(target_os = "linux")]
+    assert!(
+        accounting.linux_pids_max_events_delta.unwrap_or_default() > 0,
+        "cgroup pids.events max counter did not increase: {}",
+        limits.detail
+    );
+    #[cfg(windows)]
+    assert!(
+        accounting.total_processes.unwrap_or_default() >= 64,
+        "Job Object accounting did not observe the process quota boundary: {}",
+        limits.detail
+    );
 }
 
 #[cfg(target_os = "macos")]

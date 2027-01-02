@@ -157,3 +157,57 @@ Important distinctions:
 - [x] Add a macOS-only integration test using a 2s soft / 4s hard CPU-time budget.
 - [x] Verify the macOS integration test in GitHub Actions (CI #101: macOS test passed; all three platform jobs passed).
 - [ ] Verify the same signal behavior on a physical macOS host.
+
+
+
+## P3.4.4: Cross-Platform Resource Enforcement Evidence & Final Verification
+
+### Cross-platform evidence model
+
+This phase distinguishes OS configuration, workload behavior, and the OS accounting signal that corroborates the behavior. A job marked Failed is not by itself considered quota evidence.
+
+| Platform | Resource | Setup evidence | Behavioral evidence | OS telemetry evidence |
+|---|---|---|---|---|
+| Linux cgroup v2 | Memory | memory.max reports Applied | 1100 MiB probe fails against 1 GiB | Positive delta in memory.events max, oom, or oom_kill |
+| Linux cgroup v2 | Process count | pids.max reports Applied | 80-child probe exits with fixture code 9 | Positive delta in pids.events max |
+| Windows Job Object | Memory | JOB_OBJECT_LIMIT_JOB_MEMORY reports Applied | 1100 MiB probe fails against 1 GiB | Job Object reports at least one process terminated for a limit violation |
+| Windows Job Object | Active processes | JOB_OBJECT_LIMIT_ACTIVE_PROCESS reports Applied | 80-child probe exits with fixture code 9 | Job Object TotalProcesses observes the configured boundary |
+| macOS | CPU time | RLIMIT_CPU reports Applied | Worker stops its burn after the soft-limit signal | Worker reports SIGXCPU delivered by the OS |
+
+### Linux baseline-to-final accounting
+
+Linux now captures cgroup counters after configuring the controls but before releasing the worker, then captures them again after the workload and before cgroup cleanup. The structured accounting report stores non-negative deltas for:
+
+- memory.events max, oom, and oom_kill
+- pids.events max
+- cpu.stat usage_usec
+
+If the cgroup directory or a counter is unavailable, the corresponding delta stays null. A null value is not interpreted as zero or as evidence of successful enforcement. Parser and delta behavior are covered by deterministic unit tests.
+
+The Linux kernel documentation defines memory.events max/oom/oom_kill as memory-limit/OOM event counters and pids.events max as attempts that hit pids.max. These provide stronger evidence than a worker exit status alone.
+
+### Windows disposable-runner stress verification
+
+The GitHub Actions workflow now has a dedicated Windows hosted-runner job. Hosted runners are disposable VMs, and the stress commands are limited to the two bounded quota tests. Each test runs independently with LOCALHOUSE_RUN_RESOURCE_STRESS=1:
+
+- Memory: request 1100 MiB against the 1 GiB Job Object limit; require the job to fail and Job Object accounting to record a limit-terminated process.
+- Active processes: request 80 children against the 64-process limit; require fixture exit code 9 and Job Object accounting to observe the process boundary.
+
+If Windows cannot apply the requested Job Object quota, the opt-in tests fail rather than silently passing without evidence. The combined multi-resource probe remains excluded from this CI job.
+
+Microsoft documents TotalTerminatedProcesses as processes terminated because of a limit violation and TotalProcesses as the total number associated with the Job Object during its lifetime. The tests use these counters only for their documented purpose.
+
+### Final verification status
+
+- [x] Linux cgroup counter baseline and final snapshots are compared.
+- [x] Linux memory/pids/cpu counter deltas are exposed as structured job accounting.
+- [x] Linux counter parser and monotonic delta behavior have unit tests.
+- [x] Opt-in Linux memory and process tests require matching cgroup event deltas when controls are available.
+- [x] Windows opt-in quota tests fail closed when Job Object controls are not applied.
+- [x] Windows hosted-runner stress job added for memory and active-process quotas.
+- [x] macOS SIGXCPU evidence is exercised in the regular macOS CI matrix.
+- [ ] Verify the new Windows hosted-runner stress job in GitHub Actions.
+- [ ] Verify Linux memory/pids event deltas on a disposable host with delegated cgroup v2.
+- [ ] Verify macOS SIGXCPU behavior on a physical macOS host.
+
+P3.4 is complete as a cross-platform verification implementation and CI plan. It must not be described as full three-OS exhaustion proof until the remaining host-specific checks above have been run.

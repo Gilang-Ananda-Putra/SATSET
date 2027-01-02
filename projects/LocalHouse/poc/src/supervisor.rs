@@ -174,6 +174,17 @@ pub struct ResourceAccountingInfo {
     /// CPU time is reported in 100-nanosecond units by Windows.
     pub total_user_time_100ns: Option<u64>,
     pub total_kernel_time_100ns: Option<u64>,
+    /// Linux cgroup counter deltas captured between pre-release and post-workload snapshots.
+    #[serde(default)]
+    pub linux_memory_max_events_delta: Option<u64>,
+    #[serde(default)]
+    pub linux_memory_oom_events_delta: Option<u64>,
+    #[serde(default)]
+    pub linux_memory_oom_kill_events_delta: Option<u64>,
+    #[serde(default)]
+    pub linux_pids_max_events_delta: Option<u64>,
+    #[serde(default)]
+    pub linux_cpu_usage_usec_delta: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -647,6 +658,14 @@ impl ProcessSupervisor {
         let mut resource_limits = apply_resource_limits(&tree, self.policy.clone()).await;
         #[cfg(all(not(windows), not(target_os = "linux")))]
         let resource_limits = apply_resource_limits(&tree, self.policy.clone()).await;
+        #[cfg(target_os = "linux")]
+        let linux_cgroup_path = tree.cgroup_path().map(Path::to_path_buf);
+        #[cfg(target_os = "linux")]
+        let linux_cgroup_baseline = if let Some(path) = linux_cgroup_path.as_ref() {
+            Some(read_cgroup_counters(path).await)
+        } else {
+            None
+        };
         self.update(
             id,
             None,
@@ -801,12 +820,34 @@ impl ProcessSupervisor {
             }
         };
 
-        // Read Linux cgroup counters before closing the tree, because cleanup may remove the cgroup.
+        // Compare Linux cgroup counters against the pre-release baseline before cleanup removes the cgroup.
         #[cfg(target_os = "linux")]
-        if let Some(path) = tree.cgroup_path().map(Path::to_path_buf) {
-            let telemetry = read_cgroup_telemetry(&path).await;
-            resource_limits.detail.push_str("; kernel telemetry: ");
-            resource_limits.detail.push_str(&telemetry);
+        if let (Some(path), Some(baseline)) =
+            (linux_cgroup_path.as_ref(), linux_cgroup_baseline.as_ref())
+        {
+            let after = read_cgroup_counters(path).await;
+            let accounting = resource_limits
+                .accounting
+                .get_or_insert_with(ResourceAccountingInfo::default);
+            accounting.linux_memory_max_events_delta =
+                cgroup_counter_delta(after.memory_max_events, baseline.memory_max_events);
+            accounting.linux_memory_oom_events_delta =
+                cgroup_counter_delta(after.memory_oom_events, baseline.memory_oom_events);
+            accounting.linux_memory_oom_kill_events_delta =
+                cgroup_counter_delta(after.memory_oom_kill_events, baseline.memory_oom_kill_events);
+            accounting.linux_pids_max_events_delta =
+                cgroup_counter_delta(after.pids_max_events, baseline.pids_max_events);
+            accounting.linux_cpu_usage_usec_delta =
+                cgroup_counter_delta(after.cpu_usage_usec, baseline.cpu_usage_usec);
+
+            resource_limits.detail.push_str(&format!(
+                "; Linux cgroup counter deltas: memory.max={}, memory.oom={}, memory.oom_kill={}, pids.max={}, cpu.usage_usec={}",
+                display_counter(accounting.linux_memory_max_events_delta),
+                display_counter(accounting.linux_memory_oom_events_delta),
+                display_counter(accounting.linux_memory_oom_kill_events_delta),
+                display_counter(accounting.linux_pids_max_events_delta),
+                display_counter(accounting.linux_cpu_usage_usec_delta),
+            ));
             if let Some(job) = self.inner.lock().await.jobs.get_mut(&id) {
                 job.record.resource_limits = Some(resource_limits.clone());
             }
@@ -934,20 +975,58 @@ async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> Resource
 
 
 #[cfg(target_os = "linux")]
-async fn read_cgroup_telemetry(path: &Path) -> String {
-    async fn read_counter(path: &Path, name: &str) -> String {
-        match tokio::fs::read_to_string(path.join(name)).await {
-            Ok(value) => value.trim().replace('\n', ","),
-            Err(error) => format!("unavailable ({error})"),
-        }
-    }
+#[derive(Debug, Clone, Copy, Default)]
+struct LinuxCgroupCounters {
+    memory_max_events: Option<u64>,
+    memory_oom_events: Option<u64>,
+    memory_oom_kill_events: Option<u64>,
+    pids_max_events: Option<u64>,
+    cpu_usage_usec: Option<u64>,
+}
 
-    let memory_events = read_counter(path, "memory.events").await;
-    let pids_events = read_counter(path, "pids.events").await;
-    let cpu_stat = read_counter(path, "cpu.stat").await;
-    format!(
-        "memory.events=[{memory_events}], pids.events=[{pids_events}], cpu.stat=[{cpu_stat}]"
-    )
+#[cfg(target_os = "linux")]
+fn parse_cgroup_counter(contents: &str, key: &str) -> Option<u64> {
+    contents.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let name = fields.next()?;
+        let value = fields.next()?;
+        (name == key).then(|| value.parse::<u64>().ok()).flatten()
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn cgroup_counter_delta(after: Option<u64>, before: Option<u64>) -> Option<u64> {
+    after.zip(before).and_then(|(after, before)| after.checked_sub(before))
+}
+
+#[cfg(target_os = "linux")]
+fn display_counter(value: Option<u64>) -> String {
+    value.map_or_else(|| "unavailable".into(), |value| value.to_string())
+}
+
+#[cfg(target_os = "linux")]
+async fn read_cgroup_counters(path: &Path) -> LinuxCgroupCounters {
+    let memory_events = tokio::fs::read_to_string(path.join("memory.events")).await.ok();
+    let pids_events = tokio::fs::read_to_string(path.join("pids.events")).await.ok();
+    let cpu_stat = tokio::fs::read_to_string(path.join("cpu.stat")).await.ok();
+
+    LinuxCgroupCounters {
+        memory_max_events: memory_events
+            .as_deref()
+            .and_then(|value| parse_cgroup_counter(value, "max")),
+        memory_oom_events: memory_events
+            .as_deref()
+            .and_then(|value| parse_cgroup_counter(value, "oom")),
+        memory_oom_kill_events: memory_events
+            .as_deref()
+            .and_then(|value| parse_cgroup_counter(value, "oom_kill")),
+        pids_max_events: pids_events
+            .as_deref()
+            .and_then(|value| parse_cgroup_counter(value, "max")),
+        cpu_usage_usec: cpu_stat
+            .as_deref()
+            .and_then(|value| parse_cgroup_counter(value, "usage_usec")),
+    }
 }
 
 
@@ -1055,6 +1134,11 @@ fn read_windows_job_accounting(
         page_faults: basic_ok.then_some(basic.TotalPageFaultCount),
         total_user_time_100ns: basic_ok.then(|| u64::try_from(basic.TotalUserTime).unwrap_or(0)),
         total_kernel_time_100ns: basic_ok.then(|| u64::try_from(basic.TotalKernelTime).unwrap_or(0)),
+        linux_memory_max_events_delta: None,
+        linux_memory_oom_events_delta: None,
+        linux_memory_oom_kill_events_delta: None,
+        linux_pids_max_events_delta: None,
+        linux_cpu_usage_usec_delta: None,
     };
     let any_query_succeeded = basic_ok || extended_ok;
 
@@ -1191,6 +1275,22 @@ mod resource_control_tests {
         assert_eq!(fs::read_to_string(path.join("cpu.max")).unwrap(), "200000 100000");
         assert_eq!(fs::read_to_string(path.join("pids.max")).unwrap(), "64");
         let _ = fs::remove_dir_all(path);
+    }
+
+    #[test]
+    fn linux_cgroup_counter_parser_reads_keyed_values_and_deltas() {
+        let memory_events = "low 0\nhigh 1\nmax 4\nome 2\nome_kill 1\n";
+        let pids_events = "max 3\n";
+        let cpu_stat = "usage_usec 9000\nuser_usec 8000\nsystem_usec 1000\n";
+
+        assert_eq!(parse_cgroup_counter(memory_events, "max"), Some(4));
+        assert_eq!(parse_cgroup_counter(memory_events, "oom"), Some(2));
+        assert_eq!(parse_cgroup_counter(memory_events, "oom_kill"), Some(1));
+        assert_eq!(parse_cgroup_counter(pids_events, "max"), Some(3));
+        assert_eq!(parse_cgroup_counter(cpu_stat, "usage_usec"), Some(9000));
+        assert_eq!(parse_cgroup_counter(cpu_stat, "missing"), None);
+        assert_eq!(cgroup_counter_delta(Some(8), Some(3)), Some(5));
+        assert_eq!(cgroup_counter_delta(Some(2), Some(3)), None);
     }
 
     #[tokio::test]
