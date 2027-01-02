@@ -50,3 +50,7 @@ The selected backend is stored in each job record. Do not assume all operating s
 - macOS: process group.
 
 A process group can be escaped by a descendant that deliberately creates a new session/process group. Linux cgroup containment also documents an early-spawn race. Production requirements must account for those limits.
+
+## Crash recovery roadmap
+
+See [POC_P3_5_REPORT.md](docs/POC_P3_5_REPORT.md) for the P3.5 independent guardian and owner-crash recovery design. The document is a design baseline only; guardian implementation and forced owner-crash verification have not yet been completed.
