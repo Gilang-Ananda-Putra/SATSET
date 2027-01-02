@@ -206,8 +206,20 @@ Microsoft documents TotalTerminatedProcesses as processes terminated because of 
 - [x] Windows opt-in quota tests fail closed when Job Object controls are not applied.
 - [x] Windows hosted-runner stress job added for memory and active-process quotas.
 - [x] macOS SIGXCPU evidence is exercised in the regular macOS CI matrix.
-- [ ] Verify the new Windows hosted-runner stress job in GitHub Actions.
+- [x] Verify the Windows hosted-runner stress job in GitHub Actions (CI #108: memory allocation rejected with exit code 11 and PeakJobMemoryUsed evidence; active-process probe rejected excess children with exit code 9 and Job Object process accounting).
+- [x] Run Linux memory/pids evidence checks on a disposable GitHub-hosted runner without delegated cgroup v2; both tests correctly reported SKIP and Strict mode kept the worker gated.
+- [x] Verify macOS SIGXCPU behavior in the macOS GitHub Actions runner (CI #108 matrix passed).
 - [ ] Verify Linux memory/pids event deltas on a disposable host with delegated cgroup v2.
 - [ ] Verify macOS SIGXCPU behavior on a physical macOS host.
 
-P3.4 is complete as a cross-platform verification implementation and CI plan. It must not be described as full three-OS exhaustion proof until the remaining host-specific checks above have been run.
+### CI #108 result
+
+| Job | Result | Interpretation |
+|---|---|---|
+| Ubuntu matrix | Clippy and tests passed | Linux parser/delta unit tests passed |
+| macOS matrix | Clippy and tests passed | 2s/4s RLIMIT_CPU test observed SIGXCPU |
+| Windows matrix | Clippy and tests passed | Windows Job Object accounting smoke test passed |
+| Linux cgroup stress | Both tests skipped safely | Runner has no delegated cgroup v2; no quota-exhaustion workload was released |
+| Windows Job Object stress | Both tests passed | Memory and active-process quota evidence captured |
+
+P3.4 is complete as a cross-platform verification implementation, and Windows quota exhaustion evidence plus macOS CPU-time signal evidence are verified on hosted OS runners. Linux cgroup enforcement is instrumented and safely gated, but a delegated-cgroup host is still required to prove the actual memory/pids event deltas. It must not be described as full three-OS exhaustion proof until that Linux host-specific check has been run.
