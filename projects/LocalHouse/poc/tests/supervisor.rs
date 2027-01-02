@@ -590,3 +590,76 @@ async fn rlimit_cpu_soft_limit_emits_sigxcpu_telemetry() {
         limits.detail
     );
 }
+
+
+/// Aborting the async task that owns a process tree must drop the tree guard.
+/// This is deliberately separate from API cancellation and graceful shutdown.
+#[tokio::test]
+async fn aborting_task_drops_process_tree_and_kills_descendants() {
+    use std::process::Stdio;
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+        process::Command,
+        sync::oneshot,
+    };
+
+    let marker = marker_path("task-abort");
+    let marker_arg = marker.to_string_lossy().into_owned();
+    let worker = worker_path();
+    let (ready_tx, ready_rx) = oneshot::channel::<()>();
+
+    let task = tokio::spawn(async move {
+        let mut command = Command::new(worker);
+        command
+            .args([
+                "--spawn-grandchild-marker",
+                marker_arg.as_str(),
+                "--parent-duration-ms",
+                "5000",
+                "--grandchild-delay-ms",
+                "1200",
+                "--wait-for-release",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+
+        let (mut child, mut tree) =
+            localhouse_rust_poc::process_tree::spawn(&mut command)
+                .expect("spawn a contained worker tree");
+
+        let mut release = child.stdin.take().expect("worker release pipe");
+        release.write_all(b"R").await.expect("release worker");
+        release.shutdown().await.expect("close release pipe");
+        drop(release);
+
+        let stdout = child.stdout.take().expect("worker stdout pipe");
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.expect("read worker readiness");
+        assert!(
+            line.contains("Grandchild spawned"),
+            "worker did not confirm descendant startup: {line}"
+        );
+        let _ = ready_tx.send(());
+
+        // Keep the tree guard alive inside this task until the test aborts it.
+        let _ = tree.wait_timeout(&mut child, Duration::from_secs(30)).await;
+    });
+
+    timeout(Duration::from_secs(5), ready_rx)
+        .await
+        .expect("worker should reach the descendant-ready state")
+        .expect("worker task should signal readiness");
+
+    task.abort();
+    let aborted = task.await.expect_err("task should report an aborted join");
+    assert!(aborted.is_cancelled());
+
+    sleep(Duration::from_millis(1500)).await;
+    assert!(
+        !marker.exists(),
+        "grandchild survived after the task-owned process tree was dropped"
+    );
+}
