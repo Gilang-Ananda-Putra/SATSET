@@ -1127,3 +1127,32 @@ mod enforcement_policy_tests {
         ));
     }
 }
+
+
+#[cfg(test)]
+mod resource_limit_compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_resource_limit_report_deserializes_with_unavailable_status_defaults() {
+        let legacy = r#"{
+            "backend": "legacy_backend",
+            "applied": false,
+            "memory_max": null,
+            "cpu_max": null,
+            "pids_max": null,
+            "detail": "legacy report without per-resource statuses"
+        }"#;
+
+        let report: ResourceLimitInfo = serde_json::from_str(legacy).unwrap();
+        assert_eq!(report.memory_status, ResourceLimitStatus::Unavailable);
+        assert_eq!(report.cpu_status, ResourceLimitStatus::Unavailable);
+        assert_eq!(report.pids_status, ResourceLimitStatus::Unavailable);
+    }
+
+    #[test]
+    fn default_enforcement_configuration_remains_best_effort() {
+        assert_eq!(ResourceEnforcementMode::default(), ResourceEnforcementMode::BestEffort);
+        assert_eq!(ResourceRequirements::default(), ResourceRequirements::all());
+    }
+}
