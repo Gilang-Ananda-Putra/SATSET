@@ -29,7 +29,7 @@ cargo test --all-targets
 
 Build all binaries together. On Unix process-group fallback and macOS, the server expects `localhouse-process-guardian` alongside the worker fixture in the Cargo target output. Do not copy or deploy only the server executable.
 
-The GitHub Actions workflow runs build/lint/tests on Ubuntu, Windows, and macOS. The format check is temporarily non-blocking while the existing source is normalized; this does not mean formatting is approved.
+The GitHub Actions workflow runs a blocking format check (`cargo fmt --all -- --check`), Clippy, and tests on Ubuntu, Windows, and macOS. A rustfmt difference fails the platform job.
 
 ## Resource enforcement
 
@@ -56,4 +56,4 @@ A process group can be escaped by a descendant that deliberately creates a new s
 
 ## Crash recovery roadmap
 
-See [POC_P3_5_REPORT.md](docs/POC_P3_5_REPORT.md) for crash recovery status. P3.5.1 task-abort cleanup, P3.5.2 Unix process-group guardian lease, P3.5.3 forced supervisor-owner exit, and P3.5.4 forced Axum server exit with an in-flight HTTP job are verified in GitHub Actions #113, #133, #139, and #144. P3.5.5 concurrent job-isolation and repeated server-crash tests passed on Ubuntu, macOS, and Windows in CI #150. Linux delegated-cgroup stale recovery also passed in dedicated CI #154: the runtime selected `linux_cgroup_v2` in a systemd delegated user scope with `cpu memory pids` controllers, selected one stale cgroup after owner termination, and prevented the grandchild marker. Concurrent/repeated delegated-cgroup owner-crash recovery passed the dedicated CI #161: four forced owner crashes across two rounds ran on `linux_cgroup_v2`, stale sweeps selected 2 and 4 cgroups, and no grandchild markers were written. Process-group fallback results are not a substitute.
+See [POC_P3_5_REPORT.md](docs/POC_P3_5_REPORT.md) for crash recovery status. P3.5.1 task-abort cleanup, P3.5.2 Unix process-group guardian lease, P3.5.3 forced supervisor-owner exit, and P3.5.4 forced Axum server exit with an in-flight HTTP job are verified in GitHub Actions #113, #133, #139, and #144. P3.5.5 concurrent job-isolation and repeated server-crash tests passed on Ubuntu, macOS, and Windows in CI #150. Linux delegated-cgroup stale recovery also passed in dedicated CI #154: the runtime selected `linux_cgroup_v2` in a systemd delegated user scope with `cpu memory pids` controllers, selected one stale cgroup after owner termination, and prevented the grandchild marker. Concurrent/repeated delegated-cgroup owner-crash recovery passed the dedicated CI #161: four forced owner crashes across two rounds ran on `linux_cgroup_v2`, stale sweeps selected 2 and 4 cgroups, and no grandchild markers were written. The blocking rustfmt gate and cross-platform test matrix passed CI #168. Process-group fallback results are not a substitute.

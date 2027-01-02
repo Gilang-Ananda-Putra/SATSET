@@ -2,7 +2,7 @@
 
 ## Status
 
-**P3.5.5 fallback/Windows coverage passed in CI #150; single-owner delegated-cgroup recovery passed in CI #154; concurrent/repeated delegated-cgroup owner-crash recovery passed in CI #161. P3.5 is not fully complete.** The only remaining acceptance item in this phase is making `rustfmt` a blocking CI gate after source formatting is normalized.
+**P3.5 crash recovery and supervisor lifecycle acceptance is complete.** Fallback and Windows coverage passed in CI #150; single-owner delegated-cgroup recovery passed in CI #154; concurrent/repeated delegated-cgroup owner-crash recovery passed in CI #161; and the blocking `rustfmt` gate passed across Ubuntu, macOS, and Windows in CI #168.
 
 P3.5 follows the P3 hardening candidate for independent supervisor guardian/recovery after P3.4 established OS resource-enforcement evidence.
 
@@ -141,7 +141,7 @@ The P3.5.3 forced-owner test verifies the process that owns the `ProcessSupervis
 - Windows Job Object active-process quota stress test: passed.
 - Linux cgroup stress job: both test functions passed with explicit safe SKIP messages because the GitHub-hosted runner did not provide delegated cgroup v2. Strict mode kept the worker gated. This is not proof of Linux quota exhaustion or cgroup owner-crash recovery.
 
-The workflow's `cargo fmt --all -- --check` step remains non-blocking. Its success state must not be interpreted as a clean formatting pass.
+At the time of this historical CI run, the `cargo fmt --all -- --check` step was non-blocking. It was later made blocking after source normalization and passed in CI #168.
 
 ### CI verification: run #139, P3.5.3
 
@@ -176,7 +176,7 @@ The P3.5.3 forced-owner fixture process hosts `ProcessSupervisor` directly; P3.5
 - macOS: Clippy passed; all test targets passed. The two process-group recovery tests passed: concurrent cancellation isolation and repeated abrupt server exits.
 - Windows: Clippy passed; all test targets passed. Windows Job Object memory and active-process stress tests also passed.
 - Linux cgroup memory and pids stress jobs completed with safe SKIP messages because the GitHub-hosted runner had no delegated cgroup v2 controllers; the worker remained gated. These successful job conclusions do not count as cgroup enforcement or stale-recovery evidence.
-- The format audit remains non-blocking. Its step result is not a claim that the entire POC passes `cargo fmt --all -- --check`.
+- At the time of this historical run, the format audit was non-blocking. CI #168 later normalized all Rust sources and verified `cargo fmt --all -- --check` as a blocking gate.
 
 ## Acceptance criteria
 
@@ -195,7 +195,7 @@ The P3.5.3 forced-owner fixture process hosts `ProcessSupervisor` directly; P3.5
 - [x] Verify Linux delegated-cgroup stale recovery on a delegated user scope with `cpu memory pids` controllers (dedicated CI #154; one stale cgroup selected and grandchild marker prevented).
 - [x] Verify per-job isolation under concurrent cancellation and repeated abrupt server exits on Linux process-group fallback, macOS process group, and Windows Job Object (CI #150).
 - [x] Verify concurrent/repeated forced owner crashes on delegated cgroup v2 (CI #161; four forced owner crashes across two rounds, stale sweeps selected 2 and 4 cgroups, all grandchild markers absent).
-- [ ] Make rustfmt a blocking CI gate after the existing source formatting is normalized.
+- [x] Normalize Rust formatting across the 8 POC source/test files and make `cargo fmt --all -- --check` a blocking CI gate (CI #168; passed Ubuntu, macOS, and Windows).
 
 ## Explicit non-goals
 
@@ -207,7 +207,7 @@ The P3.5.3 forced-owner fixture process hosts `ProcessSupervisor` directly; P3.5
 
 ## P3.5.5: Concurrent Crash Recovery & Delegated-cgroup Validation
 
-**Implementation status: fallback/Windows tests passed in CI #150; single-owner delegated-cgroup stale recovery passed in CI #154; concurrent/repeated delegated-cgroup owner-crash recovery passed in CI #161.** The rustfmt gate remains non-blocking.
+**Implementation status: fallback/Windows tests passed in CI #150; single-owner delegated-cgroup stale recovery passed in CI #154; concurrent/repeated delegated-cgroup owner-crash recovery passed in CI #161; blocking rustfmt validation passed in CI #168.**
 
 ### 1. Concurrent job isolation
 
@@ -280,7 +280,19 @@ systemd-run --user --scope -p Delegate=yes env LOCALHOUSE_RUN_CGROUP_RECOVERY=1 
 - Exact new-test result: `1 passed; 0 failed` in 5.10 seconds.
 - Overall run conclusion: `success`; all six jobs passed, including Ubuntu/macOS/Windows check-test, Linux quota stress, Windows Job Object stress, and the delegated-cgroup recovery job.
 
-### 5. CI result and remaining acceptance criteria
+
+
+### CI verification: run #168, blocking rustfmt gate
+
+- Commit: `3bd33ab53a2d91b215204080869c43018b02a5bb` on branch `maintenance/localhouse-rustfmt-normalization`.
+- Run: https://github.com/Gilang-Ananda-Putra/SATSET/actions/runs/53259271986
+- The workflow now runs `cargo fmt --all -- --check` as a blocking step; `continue-on-error` was removed and the one-off formatter job was removed after normalization.
+- Format check passed on Ubuntu, macOS, and Windows. Clippy and test suites also passed on all three operating systems.
+- Linux cgroup v2 quota stress and Windows Job Object memory/process-count stress jobs passed.
+- Overall run conclusion: `success`.
+- The eight files normalized in formatter commit `f256f4fa7a5c7ab2ab23ab4f9c3edd794da2c1f1` are `src/bin/owner-crash-fixture.rs`, `src/bin/process-guardian.rs`, `src/bin/worker-fixture.rs`, `src/guardian.rs`, `src/main.rs`, `src/supervisor.rs`, `tests/recovery.rs`, and `tests/supervisor.rs`.
+
+### 5. CI result and acceptance criteria
 
 - [x] Concurrent job cancellation leaves a sibling job running and able to complete on Linux process-group fallback, macOS process group, and Windows Job Object (CI #150).
 - [x] Two consecutive abrupt Axum server exits are tested; the first round contains two concurrent jobs (CI #150).
@@ -289,8 +301,6 @@ systemd-run --user --scope -p Delegate=yes env LOCALHOUSE_RUN_CGROUP_RECOVERY=1 
 - [x] Windows Job Object memory and active-process stress tests passed (CI #150).
 - [x] Run the opt-in stale-cgroup test on a delegated Linux cgroup v2 host (CI #154; `linux_cgroup_v2`, one stale cgroup selected, marker prevented). The standard CI execution leaves the opt-in environment variable unset and therefore safely skips this test.
 - [x] Verify concurrent/repeated delegated-cgroup owner crashes in the dedicated Linux delegated-scope CI job (CI #161; two owners per round across two rounds, stale sweep selected 2 and 4 cgroups, no markers written).
-- [ ] Make rustfmt a blocking CI gate after the existing source formatting is normalized.
+- [x] Normalize Rust formatting across the 8 POC source/test files and make `cargo fmt --all -- --check` a blocking CI gate (CI #168; passed Ubuntu, macOS, and Windows).
 
-P3.5 must remain **not fully complete** until the formatting gate is resolved.
-
-Do not mark P3.5 complete until these remaining acceptance criteria have explicit results.
+P3.5 acceptance criteria are complete. No open acceptance items remain in this phase; subsequent work belongs to the next hardening phase.
