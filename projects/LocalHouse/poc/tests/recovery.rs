@@ -334,18 +334,11 @@ async fn opt_in_linux_cgroup_owner_crash_recovery_is_swept_on_startup() {
         "owner should not finish gracefully: {owner_status}"
     );
 
-    if backend != "linux_cgroup_v2" {
-        sleep(Duration::from_millis(2_500)).await;
-        assert!(
-            !marker.exists(),
-            "process-group fallback guardian should clean up its worker after owner exit"
-        );
-        println!(
-            "SKIP: host selected {backend}, not delegated cgroup v2; no cgroup recovery claim is made"
-        );
-        let _ = std::fs::remove_file(marker);
-        return;
-    }
+    assert_eq!(
+        backend, "linux_cgroup_v2",
+        "delegated-cgroup recovery was explicitly requested, but the owner selected {backend}; \
+         the test must not pass on process-group fallback"
+    );
 
     let selected = child_tree::linux::sweep_stale_cgroups()
         .expect("sweep stale delegated cgroups after owner crash");
