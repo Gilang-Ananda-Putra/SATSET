@@ -320,6 +320,21 @@ async fn opt_in_linux_cgroup_owner_crash_recovery_is_swept_on_startup() {
         "invalid owner readiness response: {line:?}"
     );
     let backend = fields[2];
+    let current_cgroup = std::fs::read_to_string("/proc/self/cgroup")
+        .expect("read current test process cgroup membership");
+    let unified_path = current_cgroup
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .expect("process must belong to a unified cgroup v2 hierarchy");
+    let scope_path = std::path::Path::new("/sys/fs/cgroup")
+        .join(unified_path.trim_start_matches('/'));
+    let controllers = std::fs::read_to_string(scope_path.join("cgroup.controllers"))
+        .expect("read delegated scope controllers");
+    println!(
+        "LOCALHOUSE-CGROUP-RECOVERY/1 backend={backend} scope={} controllers={}",
+        scope_path.display(),
+        controllers.trim()
+    );
 
     owner
         .kill()
