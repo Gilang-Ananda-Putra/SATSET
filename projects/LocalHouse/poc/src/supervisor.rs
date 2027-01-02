@@ -101,6 +101,39 @@ impl From<child_tree::Containment> for ContainmentInfo {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceEnforcementMode { BestEffort, Strict }
+
+impl Default for ResourceEnforcementMode {
+    fn default() -> Self { Self::BestEffort }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceRequirements {
+    pub memory: bool,
+    pub cpu: bool,
+    pub process_count: bool,
+}
+
+impl ResourceRequirements {
+    pub const fn all() -> Self { Self { memory: true, cpu: true, process_count: true } }
+    pub const fn cpu_only() -> Self { Self { memory: false, cpu: true, process_count: false } }
+    pub const fn none() -> Self { Self { memory: false, cpu: false, process_count: false } }
+    fn is_empty(self) -> bool { !self.memory && !self.cpu && !self.process_count }
+}
+impl Default for ResourceRequirements {
+    fn default() -> Self { Self::all() }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceLimitStatus { Applied, Unavailable, Failed, NotSupported, NotRequested }
+
+impl Default for ResourceLimitStatus {
+    fn default() -> Self { Self::Unavailable }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ResourceLimitInfo {
     pub backend: String,
@@ -108,6 +141,12 @@ pub struct ResourceLimitInfo {
     pub memory_max: Option<String>,
     pub cpu_max: Option<String>,
     pub pids_max: Option<String>,
+    #[serde(default)]
+    pub memory_status: ResourceLimitStatus,
+    #[serde(default)]
+    pub cpu_status: ResourceLimitStatus,
+    #[serde(default)]
+    pub pids_status: ResourceLimitStatus,
     pub detail: String,
 }
 
@@ -161,11 +200,29 @@ pub struct ProcessSupervisor {
     shutting_down: Arc<AtomicBool>,
     changed: Arc<Notify>,
     policy: ResourcePolicy,
+    enforcement_mode: ResourceEnforcementMode,
+    resource_requirements: ResourceRequirements,
 }
 
 enum WaitOutcome {
     Cancelled,
     Finished(std::io::Result<Option<ExitStatus>>),
+}
+
+fn missing_required_limits(requirements: ResourceRequirements, limits: &ResourceLimitInfo) -> Vec<&'static str> {
+    let mut missing = Vec::new();
+    if requirements.is_empty() {
+        missing.push("at least one resource requirement (none configured)");
+        return missing;
+    }
+    if requirements.memory && limits.memory_status != ResourceLimitStatus::Applied { missing.push("memory"); }
+    if requirements.cpu && limits.cpu_status != ResourceLimitStatus::Applied { missing.push("cpu"); }
+    if requirements.process_count && limits.pids_status != ResourceLimitStatus::Applied { missing.push("process_count"); }
+    missing
+}
+
+fn worker_release_allowed(mode: ResourceEnforcementMode, requirements: ResourceRequirements, limits: &ResourceLimitInfo) -> bool {
+    mode == ResourceEnforcementMode::BestEffort || missing_required_limits(requirements, limits).is_empty()
 }
 
 impl ProcessSupervisor {
@@ -192,6 +249,8 @@ impl ProcessSupervisor {
                 max_outstanding_jobs: concurrency.saturating_add(max_queued),
                 ..ResourcePolicy::default()
             },
+            enforcement_mode: ResourceEnforcementMode::BestEffort,
+            resource_requirements: ResourceRequirements::default(),
         }
     }
 
@@ -348,6 +407,17 @@ impl ProcessSupervisor {
 
     pub fn resource_policy(&self) -> ResourcePolicy {
         self.policy.clone()
+    }
+
+    /// BestEffort preserves historical behavior; Strict fails closed before worker release.
+    pub fn with_resource_enforcement(mut self, mode: ResourceEnforcementMode, requirements: ResourceRequirements) -> Self {
+        self.enforcement_mode = mode;
+        self.resource_requirements = requirements;
+        self
+    }
+
+    pub fn resource_enforcement(&self) -> (ResourceEnforcementMode, ResourceRequirements) {
+        (self.enforcement_mode, self.resource_requirements)
     }
 
     pub fn is_shutting_down(&self) -> bool {
@@ -521,11 +591,23 @@ impl ProcessSupervisor {
         )
         .await;
         if let Some(job) = self.inner.lock().await.jobs.get_mut(&id) {
-            job.record.resource_limits = Some(resource_limits);
+            job.record.resource_limits = Some(resource_limits.clone());
         }
 
-        // The fixture waits on stdin, so supported OS limits are configured before
-        // it begins its actual workload. The process itself is already contained.
+        let missing = missing_required_limits(self.resource_requirements, &resource_limits);
+        if !worker_release_allowed(self.enforcement_mode, self.resource_requirements, &resource_limits) {
+            let cleanup = tree.close(&mut child).await;
+            let message = match cleanup {
+                Ok(()) => format!("Strict resource enforcement rejected worker; required limits not active: {}", missing.join(", ")),
+                Err(error) => format!("Strict resource enforcement rejected worker; required limits not active: {}; process-tree cleanup failed: {error}", missing.join(", ")),
+            };
+            self.update(id, Some(JobStatus::Failed), None, Some(message), None, Some(containment)).await;
+            drop(permit);
+            return;
+        }
+
+        // Strict mode reaches this release point only after every explicitly required
+        // resource capability has been confirmed as active for this worker.
         if let Some(mut stdin) = child.stdin.take() {
             if let Err(error) = stdin.write_all(b"R").await {
                 tracing::warn!(%error, %id, "failed to release worker after resource setup");
@@ -718,78 +800,73 @@ async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> Resource
     let memory = policy.job_memory_max_bytes.to_string();
     let cpu = policy.job_cpu_quota.clone();
     let pids = policy.job_pids_max.to_string();
-
     let memory_result = tokio::fs::write(path.join("memory.max"), memory.as_bytes()).await;
     let cpu_result = tokio::fs::write(path.join("cpu.max"), cpu.as_bytes()).await;
     let pids_result = tokio::fs::write(path.join("pids.max"), pids.as_bytes()).await;
 
-    let mut applied = Vec::new();
-    let mut failed = Vec::new();
-    if memory_result.is_ok() { applied.push("memory.max"); } else { failed.push("memory.max"); }
-    if cpu_result.is_ok() { applied.push("cpu.max"); } else { failed.push("cpu.max"); }
-    if pids_result.is_ok() { applied.push("pids.max"); } else { failed.push("pids.max"); }
+    let memory_status = if memory_result.is_ok() { ResourceLimitStatus::Applied } else { ResourceLimitStatus::Failed };
+    let cpu_status = if cpu_result.is_ok() { ResourceLimitStatus::Applied } else { ResourceLimitStatus::Failed };
+    let pids_status = if pids_result.is_ok() { ResourceLimitStatus::Applied } else { ResourceLimitStatus::Failed };
+    let applied = memory_status == ResourceLimitStatus::Applied && cpu_status == ResourceLimitStatus::Applied && pids_status == ResourceLimitStatus::Applied;
 
+    let mut applied_names = Vec::new();
+    let mut failed_names = Vec::new();
+    for (name, status) in [("memory.max", memory_status), ("cpu.max", cpu_status), ("pids.max", pids_status)] {
+        if status == ResourceLimitStatus::Applied { applied_names.push(name); } else { failed_names.push(name); }
+    }
     ResourceLimitInfo {
         backend: "linux_cgroup_v2".into(),
-        applied: failed.is_empty(),
-        memory_max: memory_result.ok().map(|_| memory),
-        cpu_max: cpu_result.ok().map(|_| cpu),
-        pids_max: pids_result.ok().map(|_| pids),
-        detail: if failed.is_empty() {
-            format!("Applied cgroup controls: {}", applied.join(", "))
+        applied,
+        memory_max: (memory_status == ResourceLimitStatus::Applied).then_some(memory),
+        cpu_max: (cpu_status == ResourceLimitStatus::Applied).then_some(cpu),
+        pids_max: (pids_status == ResourceLimitStatus::Applied).then_some(pids),
+        memory_status, cpu_status, pids_status,
+        detail: if applied {
+            format!("Applied cgroup controls: {}", applied_names.join(", "))
         } else {
-            format!(
-                "Partial cgroup controls. Applied: {}; unavailable/denied: {}",
-                applied.join(", "),
-                failed.join(", ")
-            )
+            format!("Partial cgroup controls. Applied: {}; failed/unavailable: {}", applied_names.join(", "), failed_names.join(", "))
         },
     }
 }
 
 
 #[cfg(not(windows))]
-async fn apply_resource_limits(
-    tree: &process_tree::ProcessTree,
-    policy: ResourcePolicy,
-) -> ResourceLimitInfo {
+async fn apply_resource_limits(tree: &process_tree::ProcessTree, policy: ResourcePolicy) -> ResourceLimitInfo {
     #[cfg(target_os = "linux")]
     {
         let Some(path) = tree.cgroup_path().map(Path::to_path_buf) else {
             return ResourceLimitInfo {
-                backend: "process_group_fallback".into(),
-                applied: false,
-                memory_max: None,
-                cpu_max: None,
-                pids_max: None,
+                backend: "process_group_fallback".into(), applied: false,
+                memory_max: None, cpu_max: None, pids_max: None,
+                memory_status: ResourceLimitStatus::Unavailable,
+                cpu_status: ResourceLimitStatus::Unavailable,
+                pids_status: ResourceLimitStatus::Unavailable,
                 detail: "No delegated cgroup v2 is available; OS hard limits were not applied".into(),
             };
         };
         write_cgroup_controls(&path, &policy).await
     }
-
     #[cfg(target_os = "macos")]
     {
         let _ = (tree, policy);
         ResourceLimitInfo {
-            backend: "macos_rlimit_cpu_time".into(),
-            applied: true,
-            memory_max: None,
-            cpu_max: Some("60_seconds_cpu_time_budget".into()),
-            pids_max: None,
+            backend: "macos_rlimit_cpu_time".into(), applied: true,
+            memory_max: None, cpu_max: Some("60_seconds_cpu_time_budget".into()), pids_max: None,
+            memory_status: ResourceLimitStatus::NotSupported,
+            cpu_status: ResourceLimitStatus::Applied,
+            pids_status: ResourceLimitStatus::NotSupported,
             detail: "RLIMIT_CPU is enforced before exec and inherited by descendants; macOS has no aggregate memory or process-count quota in this backend".into(),
         }
     }
-
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = (tree, policy);
         ResourceLimitInfo {
-            backend: "unsupported_on_this_poc_platform".into(),
-            applied: false,
-            memory_max: None,
-            cpu_max: None,
-            pids_max: None,
+            backend: "unsupported_on_this_poc_platform".into(), applied: false,
+            memory_max: None, cpu_max: None, pids_max: None,
+            memory_status: ResourceLimitStatus::NotSupported,
+            cpu_status: ResourceLimitStatus::NotSupported,
+            pids_status: ResourceLimitStatus::NotSupported,
             detail: "Hard per-job CPU/RAM/process quotas are not implemented for this platform".into(),
         }
     }
@@ -797,14 +874,8 @@ async fn apply_resource_limits(
 
 
 #[cfg(windows)]
-fn apply_windows_job_limits(
-    child: &tokio::process::Child,
-    policy: &ResourcePolicy,
-) -> (ResourceLimitInfo, Option<std::os::windows::io::OwnedHandle>) {
-    use std::{
-        mem::size_of,
-        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    };
+fn apply_windows_job_limits(child: &tokio::process::Child, policy: &ResourcePolicy) -> (ResourceLimitInfo, Option<std::os::windows::io::OwnedHandle>) {
+    use std::{mem::size_of, os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle}};
     use windows_sys::Win32::{
         Foundation::HANDLE,
         System::JobObjects::{
@@ -817,121 +888,65 @@ fn apply_windows_job_limits(
             JobObjectExtendedLimitInformation,
         },
     };
-
+    let failed = |detail: String| ResourceLimitInfo {
+        backend: "windows_job_object".into(), applied: false,
+        memory_max: None, cpu_max: None, pids_max: None,
+        memory_status: ResourceLimitStatus::Failed,
+        cpu_status: ResourceLimitStatus::Failed,
+        pids_status: ResourceLimitStatus::Failed,
+        detail,
+    };
     let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if raw_job.is_null() {
-        return (
-            ResourceLimitInfo {
-                backend: "windows_job_object".into(),
-                applied: false,
-                memory_max: None,
-                cpu_max: None,
-                pids_max: None,
-                detail: format!("CreateJobObjectW failed: {}", std::io::Error::last_os_error()),
-            },
-            None,
-        );
+        return (failed(format!("CreateJobObjectW failed: {}", std::io::Error::last_os_error())), None);
     }
     let job = unsafe { OwnedHandle::from_raw_handle(raw_job as _) };
     let extended = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
         BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
-            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-                | JOB_OBJECT_LIMIT_JOB_MEMORY
-                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
             ActiveProcessLimit: policy.job_pids_max,
             ..Default::default()
         },
         JobMemoryLimit: policy.job_memory_max_bytes.min(usize::MAX as u64) as usize,
         ..Default::default()
     };
-
     let extended_ok = unsafe {
-        SetInformationJobObject(
-            job.as_raw_handle() as HANDLE,
-            JobObjectExtendedLimitInformation,
+        SetInformationJobObject(job.as_raw_handle() as HANDLE, JobObjectExtendedLimitInformation,
             (&extended as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
-        ) != 0
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) != 0
     };
     if !extended_ok {
-        return (
-            ResourceLimitInfo {
-                backend: "windows_job_object".into(),
-                applied: false,
-                memory_max: None,
-                cpu_max: None,
-                pids_max: None,
-                detail: format!("SetInformationJobObject(extended limits) failed: {}", std::io::Error::last_os_error()),
-            },
-            None,
-        );
+        return (failed(format!("SetInformationJobObject(extended limits) failed: {}", std::io::Error::last_os_error())), None);
     }
-
     let cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
         ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
         Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: 5_000 },
     };
     let cpu_ok = unsafe {
-        SetInformationJobObject(
-            job.as_raw_handle() as HANDLE,
-            JobObjectCpuRateControlInformation,
+        SetInformationJobObject(job.as_raw_handle() as HANDLE, JobObjectCpuRateControlInformation,
             (&cpu as *const JOBOBJECT_CPU_RATE_CONTROL_INFORMATION).cast(),
-            size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
-        ) != 0
+            size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32) != 0
     };
     if !cpu_ok {
-        return (
-            ResourceLimitInfo {
-                backend: "windows_job_object".into(),
-                applied: false,
-                memory_max: Some(policy.job_memory_max_bytes.to_string()),
-                cpu_max: None,
-                pids_max: Some(policy.job_pids_max.to_string()),
-                detail: format!("CPU hard-cap setup failed: {}", std::io::Error::last_os_error()),
-            },
-            None,
-        );
+        return (failed(format!("CPU hard-cap setup failed: {}", std::io::Error::last_os_error())), None);
     }
-
     let Some(process) = child.raw_handle().map(|handle| handle as HANDLE) else {
-        return (
-            ResourceLimitInfo {
-                backend: "windows_job_object".into(),
-                applied: false,
-                memory_max: None,
-                cpu_max: None,
-                pids_max: None,
-                detail: "Tokio child process handle was unavailable for Job Object assignment".into(),
-            },
-            None,
-        );
+        return (failed("Tokio child process handle was unavailable for Job Object assignment".into()), None);
     };
     let assigned = unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0 };
     if !assigned {
-        return (
-            ResourceLimitInfo {
-                backend: "windows_job_object".into(),
-                applied: false,
-                memory_max: None,
-                cpu_max: None,
-                pids_max: None,
-                detail: format!(
-                    "AssignProcessToJobObject failed (nested jobs may be restricted): {}",
-                    std::io::Error::last_os_error()
-                ),
-            },
-            None,
-        );
+        return (failed(format!("AssignProcessToJobObject failed (nested jobs may be restricted): {}", std::io::Error::last_os_error())), None);
     }
-
     (
         ResourceLimitInfo {
-            backend: "windows_job_object".into(),
-            applied: true,
+            backend: "windows_job_object".into(), applied: true,
             memory_max: Some(policy.job_memory_max_bytes.to_string()),
             cpu_max: Some("hard_cap_50_percent_of_system_cpu".into()),
             pids_max: Some(policy.job_pids_max.to_string()),
-            detail: "Windows Job Object limits applied before worker release: 1 GiB job commit, 50% CPU hard cap, 64 active processes".into(),
+            memory_status: ResourceLimitStatus::Applied,
+            cpu_status: ResourceLimitStatus::Applied,
+            pids_status: ResourceLimitStatus::Applied,
+            detail: format!("Windows Job Object limits applied before worker release: {} bytes job commit, 50% CPU hard cap, {} active processes", policy.job_memory_max_bytes, policy.job_pids_max),
         },
         Some(job),
     )
