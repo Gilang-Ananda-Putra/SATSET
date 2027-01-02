@@ -1277,6 +1277,7 @@ mod resource_control_tests {
         let _ = fs::remove_dir_all(path);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn linux_cgroup_counter_parser_reads_keyed_values_and_deltas() {
         let memory_events = "low 0\nhigh 1\nmax 4\nome 2\nome_kill 1\n";
