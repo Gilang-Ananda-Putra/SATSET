@@ -8,7 +8,7 @@ This directory stores the LocalHouse product planning and Rust-first proof-of-co
 
 - Product Blueprint: v0.1 (planning baseline)
 - Technical Feasibility Audit: v0.1 (architecture assessment; not a runtime benchmark)
-- Rust Process Supervisor POC: POC-P3.1/P3.2 verified by GitHub Actions on Ubuntu, Windows, and macOS; POC-P3.3 implementation pushed and awaiting its CI verification
+- Rust Process Supervisor POC: POC-P3.1/P3.2 verified; POC-P3.3 strict resource enforcement also passes GitHub Actions run #86 on Ubuntu, Windows, and macOS
 - No production application implementation is claimed.
 
 ## Artifacts
@@ -20,7 +20,7 @@ This directory stores the LocalHouse product planning and Rust-first proof-of-co
 
 ## Important verification note
 
-The latest POC-P3.2 CI run (#76) completed successfully on Ubuntu, Windows, and macOS. POC-P3.3 adds strict resource enforcement and per-resource capability reporting; its latest CI result must be checked before treating that phase as verified. These CI results verify build, lint, and automated tests, not real OS resource-exhaustion telemetry.
+POC-P3.3 CI run #86 completed successfully on Ubuntu, Windows, and macOS. These CI results verify build, Clippy, and automated tests, not real OS resource-exhaustion telemetry. The workflow's format audit is non-blocking and should not be interpreted as a strict rustfmt pass.
 
 ## Security note
 
