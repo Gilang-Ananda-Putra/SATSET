@@ -47,6 +47,8 @@ See [POC_P3_4_REPORT.md](docs/POC_P3_4_REPORT.md) for opt-in memory and process-
 
 See [POC_P3_6_REPORT.md](docs/POC_P3_6_REPORT.md) for cross-platform stress coverage. CI #173 verifies 16 MiB stdout and stderr streams in one job, queue-capacity recovery after cancellation, four concurrent shutdown callers, and shutdown deadline expiry with eventual cleanup. The deadline test does not implement or prove a second hard-kill escalation stage.
 
+P3.7 adds a deadline-expiry integration test: after a grandchild is confirmed running, `shutdown(Duration::ZERO)` returns a deadline error to the caller while the job task continues `ProcessTree::close()`; the grandchild marker remains absent. This passed on Ubuntu, macOS, and Windows in CI #177. See [POC_P3_7_REPORT.md](docs/POC_P3_7_REPORT.md). The test does not claim cleanup of descendants that escaped a process-group backend.
+
 ## Process-tree containment
 
 See [PROCESS_TREE_POC.md](docs/PROCESS_TREE_POC.md) for the backend guarantees and test plan.

@@ -72,7 +72,7 @@ On Linux, startup enables child-subreaper behavior and sweeps stale child-tree c
 - No persistent job journal or crash recovery after abrupt power loss.
 - Tokio task panic/abort is not yet protected by an independent guardian process.
 - Unix process-group escape limitations from POC-P2 remain when Linux cgroup fallback is used.
-- Shutdown deadline currently returns an error but does not implement a second hard-kill escalation policy after deadline. P3.6 verifies that cancellation cleanup continues after a zero-deadline error, but it does not add hard-kill escalation.
+- The supervisor drain deadline bounds the caller's wait, not the lifetime of per-job cleanup. Cancellation invokes `ProcessTree::close()`; with pinned `child-tree` 0.2.7 this kills the backend-held tree before waiting for it to drain. P3.7 verifies that a grandchild is stopped even after a zero-deadline caller error. If tree cleanup itself fails, the job is marked `Failed`; there is no separate supervisor-level retry/recovery layer.
 - Linux cgroup writes are post-spawn and depend on host delegation, enabled controllers, permissions, and namespace visibility.
 - macOS aggregate memory and process-count quotas are not implemented; RLIMIT_CPU is a cumulative CPU-time budget rather than a CPU throughput cap.
 - Windows native Job Object setup may fail when the host restricts nested jobs; the job report must be checked.
@@ -80,7 +80,7 @@ On Linux, startup enables child-subreaper behavior and sweeps stale child-tree c
 
 ## Verification
 
-GitHub Actions is the source of truth for compile, blocking rustfmt, Clippy, and integration tests. P3.5's cross-platform lifecycle and cgroup crash-recovery evidence is recorded in [POC_P3_5_REPORT.md](POC_P3_5_REPORT.md); P3.6 supervisor stress evidence is recorded in [POC_P3_6_REPORT.md](POC_P3_6_REPORT.md). CI #173 passed the latest P3.6 format, Clippy, test, and OS resource-stress jobs on Ubuntu, Windows, and macOS.
+GitHub Actions is the source of truth for compile, blocking rustfmt, Clippy, and integration tests. P3.5's cross-platform lifecycle and cgroup crash-recovery evidence is recorded in [POC_P3_5_REPORT.md](POC_P3_5_REPORT.md); P3.6 supervisor stress evidence is recorded in [POC_P3_6_REPORT.md](POC_P3_6_REPORT.md); P3.7 deadline/process-tree cleanup evidence is recorded in [POC_P3_7_REPORT.md](POC_P3_7_REPORT.md). CI #173 passed P3.6 and CI #177 passed P3.7 format, Clippy, tests, and OS resource-stress jobs on Ubuntu, Windows, and macOS.
 
 ## Hardening status and remaining work
 
@@ -90,11 +90,12 @@ GitHub Actions is the source of truth for compile, blocking rustfmt, Clippy, and
 | OS-specific resource-exhaustion tests | Complete within documented platform support | P3.4 report and Linux/Windows quota CI |
 | Supervisor guardian and crash recovery | Complete within documented platform guarantees | P3.5 report, CI #150, #154, and #161 |
 | Huge-output, queue, concurrent-shutdown, and deadline stress tests | Complete for the bounded scenarios listed in P3.6 | P3.6 report and CI #173 |
+| Deadline expiry still closes a managed process tree | Complete for backend-held descendants | P3.7 report and CI #177 |
 | Rust formatting normalization and blocking format gate | Complete | CI #168 and #173 |
 
 ### Remaining hardening candidates
 
-- Define a second-stage hard-kill/escalation policy when graceful shutdown exceeds its deadline. Current behavior reports an error; P3.6 confirms that the cancellation tasks may still complete after the caller times out.
+- Add supervisor-level diagnostics/recovery for `ProcessTree::close()` failures, and test the process-group escape boundary where descendants can leave the backend's containment scope.
 - Extend output stress beyond 16 MiB per stream and evaluate sustained output over longer durations.
 - Test queue behavior under many concurrent clients and longer-running mixed workloads.
 - Consider resource and lifecycle telemetry under sustained load before increasing production concurrency defaults.
