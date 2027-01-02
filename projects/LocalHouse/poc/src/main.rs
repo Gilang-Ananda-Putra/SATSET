@@ -41,8 +41,13 @@ async fn main() {
     let default_address = SocketAddr::from(([127, 0, 0, 1], 8787));
     let address = match std::env::var("LOCALHOUSE_BIND_ADDR") {
         Ok(value) => {
-            let parsed = value.parse::<SocketAddr>().expect("valid LOCALHOUSE_BIND_ADDR");
-            assert!(parsed.ip().is_loopback(), "LocalHouse POC must bind to loopback");
+            let parsed = value
+                .parse::<SocketAddr>()
+                .expect("valid LOCALHOUSE_BIND_ADDR");
+            assert!(
+                parsed.ip().is_loopback(),
+                "LocalHouse POC must bind to loopback"
+            );
             parsed
         }
         Err(_) => default_address,
@@ -71,7 +76,10 @@ fn recover_owner_crash_state() {
         tracing::warn!(%error, "could not enable Linux child subreaper");
     }
     match child_tree::linux::sweep_stale_cgroups() {
-        Ok(count) => tracing::info!(stale_cgroups_recovered = count, "Linux stale cgroup sweep completed"),
+        Ok(count) => tracing::info!(
+            stale_cgroups_recovered = count,
+            "Linux stale cgroup sweep completed"
+        ),
         Err(error) => tracing::warn!(%error, "Linux stale cgroup sweep failed"),
     }
 }
@@ -226,8 +234,5 @@ fn worker_path() -> PathBuf {
     } else {
         "localhouse-worker-fixture"
     };
-    executable
-        .parent()
-        .expect("binary directory")
-        .join(name)
+    executable.parent().expect("binary directory").join(name)
 }

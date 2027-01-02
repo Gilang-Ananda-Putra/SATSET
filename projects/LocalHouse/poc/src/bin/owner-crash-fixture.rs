@@ -1,13 +1,8 @@
-use std::{
-    env,
-    path::PathBuf,
-    process::ExitCode,
-    time::Duration,
-};
+use std::{env, path::PathBuf, process::ExitCode, time::Duration};
 
-use localhouse_rust_poc::supervisor::ProcessSupervisor;
 #[cfg(target_os = "linux")]
 use localhouse_rust_poc::supervisor::JobStatus;
+use localhouse_rust_poc::supervisor::ProcessSupervisor;
 use tokio::time::{sleep, timeout};
 
 fn worker_path() -> PathBuf {
@@ -25,24 +20,19 @@ fn worker_path() -> PathBuf {
 async fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
     let Some(marker) = args.next().map(PathBuf::from) else {
-        eprintln!("usage: localhouse-owner-crash-fixture <marker-path> [--force-cgroup-owner-crash]");
+        eprintln!(
+            "usage: localhouse-owner-crash-fixture <marker-path> [--force-cgroup-owner-crash]"
+        );
         return ExitCode::from(2);
     };
-    let force_cgroup_owner_crash =
-        args.any(|argument| argument == "--force-cgroup-owner-crash");
-    if force_cgroup_owner_crash
-        && env::var("LOCALHOUSE_RUN_CGROUP_RECOVERY").as_deref() != Ok("1")
+    let force_cgroup_owner_crash = args.any(|argument| argument == "--force-cgroup-owner-crash");
+    if force_cgroup_owner_crash && env::var("LOCALHOUSE_RUN_CGROUP_RECOVERY").as_deref() != Ok("1")
     {
         eprintln!("--force-cgroup-owner-crash requires LOCALHOUSE_RUN_CGROUP_RECOVERY=1");
         return ExitCode::from(2);
     }
 
-    let supervisor = ProcessSupervisor::new(
-        worker_path(),
-        1,
-        1,
-        Duration::from_secs(20),
-    );
+    let supervisor = ProcessSupervisor::new(worker_path(), 1, 1, Duration::from_secs(20));
 
     let submitted = match supervisor
         .submit_tree_probe(marker.clone(), 8_000, 2_000)
@@ -112,11 +102,15 @@ async fn main() -> ExitCode {
         .await;
         return match terminal {
             Ok(JobStatus::Cancelled | JobStatus::Completed) => {
-                println!("SKIP: delegated cgroup v2 owner-crash behavior requires separate recovery validation");
+                println!(
+                    "SKIP: delegated cgroup v2 owner-crash behavior requires separate recovery validation"
+                );
                 ExitCode::SUCCESS
             }
             Ok(status) => {
-                eprintln!("cgroup owner-crash safe-skip cleanup ended in unexpected state: {status:?}");
+                eprintln!(
+                    "cgroup owner-crash safe-skip cleanup ended in unexpected state: {status:?}"
+                );
                 ExitCode::from(6)
             }
             Err(_) => {

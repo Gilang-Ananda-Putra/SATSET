@@ -1,4 +1,9 @@
-use std::{net::SocketAddr, path::{Path, PathBuf}, process::Stdio, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
 
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -111,14 +116,9 @@ async fn submit_tree(
         "grandchild_delay_ms": grandchild_delay_ms
     })
     .to_string();
-    let (status, submitted) = http_json(
-        address,
-        "POST",
-        "/jobs/test-tree",
-        Some(&payload),
-    )
-    .await
-    .expect("submit process-tree job through HTTP");
+    let (status, submitted) = http_json(address, "POST", "/jobs/test-tree", Some(&payload))
+        .await
+        .expect("submit process-tree job through HTTP");
     assert_eq!(status, 200, "HTTP submit response: {submitted}");
     let job_id = submitted["id"]
         .as_str()
@@ -129,14 +129,9 @@ async fn submit_tree(
 }
 
 async fn cancel_http_job(address: SocketAddr, job_id: &str) {
-    let (status, body) = http_json(
-        address,
-        "DELETE",
-        &format!("/jobs/{job_id}"),
-        None,
-    )
-    .await
-    .expect("cancel HTTP-submitted job");
+    let (status, body) = http_json(address, "DELETE", &format!("/jobs/{job_id}"), None)
+        .await
+        .expect("cancel HTTP-submitted job");
     assert_eq!(status, 202, "HTTP cancellation response: {body}");
 
     timeout(Duration::from_secs(6), async {
@@ -288,8 +283,7 @@ async fn opt_in_linux_cgroup_owner_crash_recovery_is_swept_on_startup() {
     }
 
     let marker = marker_path("delegated-cgroup-owner-crash");
-    let mut owner_command =
-        Command::new(env!("CARGO_BIN_EXE_localhouse-owner-crash-fixture"));
+    let mut owner_command = Command::new(env!("CARGO_BIN_EXE_localhouse-owner-crash-fixture"));
     owner_command
         .arg(&marker)
         .arg("--force-cgroup-owner-crash")
@@ -314,9 +308,7 @@ async fn opt_in_linux_cgroup_owner_crash_recovery_is_swept_on_startup() {
 
     let fields: Vec<&str> = line.split_whitespace().collect();
     assert!(
-        fields.len() == 4
-            && fields[0] == "LOCALHOUSE-OWNER-CRASH/1"
-            && fields[1] == "READY",
+        fields.len() == 4 && fields[0] == "LOCALHOUSE-OWNER-CRASH/1" && fields[1] == "READY",
         "invalid owner readiness response: {line:?}"
     );
     let backend = fields[2];
@@ -326,8 +318,8 @@ async fn opt_in_linux_cgroup_owner_crash_recovery_is_swept_on_startup() {
         .lines()
         .find_map(|line| line.strip_prefix("0::"))
         .expect("process must belong to a unified cgroup v2 hierarchy");
-    let scope_path = std::path::Path::new("/sys/fs/cgroup")
-        .join(unified_path.trim_start_matches('/'));
+    let scope_path =
+        std::path::Path::new("/sys/fs/cgroup").join(unified_path.trim_start_matches('/'));
     let controllers = std::fs::read_to_string(scope_path.join("cgroup.controllers"))
         .expect("read delegated scope controllers");
     println!(
@@ -395,8 +387,7 @@ async fn opt_in_linux_cgroup_concurrent_repeated_owner_crashes_are_swept() {
             let marker = marker_path(&format!(
                 "delegated-cgroup-round-{round}-owner-{owner_index}"
             ));
-            let mut command =
-                Command::new(env!("CARGO_BIN_EXE_localhouse-owner-crash-fixture"));
+            let mut command = Command::new(env!("CARGO_BIN_EXE_localhouse-owner-crash-fixture"));
             command
                 .arg(&marker)
                 .arg("--force-cgroup-owner-crash")
@@ -437,8 +428,7 @@ async fn opt_in_linux_cgroup_concurrent_repeated_owner_crashes_are_swept() {
                 .lines()
                 .find_map(|entry| entry.strip_prefix("0::"))
                 .expect("process must belong to a unified cgroup v2 hierarchy");
-            let scope_path = Path::new("/sys/fs/cgroup")
-                .join(unified_path.trim_start_matches('/'));
+            let scope_path = Path::new("/sys/fs/cgroup").join(unified_path.trim_start_matches('/'));
             let controllers = std::fs::read_to_string(scope_path.join("cgroup.controllers"))
                 .expect("read delegated scope controllers");
             println!(
@@ -497,4 +487,3 @@ async fn opt_in_linux_cgroup_concurrent_repeated_owner_crashes_are_swept() {
         OWNERS_PER_ROUND * CRASH_ROUNDS
     );
 }
-

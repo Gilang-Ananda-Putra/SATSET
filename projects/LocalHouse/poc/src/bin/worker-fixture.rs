@@ -1,6 +1,5 @@
 use std::{
-    env,
-    fs,
+    env, fs,
     io::{Read, Write},
     process::{Command, ExitCode, Stdio},
     time::Duration,
@@ -50,7 +49,10 @@ async fn main() -> ExitCode {
                     eprintln!("invalid --memory-mib");
                     return ExitCode::from(2);
                 };
-                if value > 4096 { eprintln!("--memory-mib exceeds fixture safety ceiling"); return ExitCode::from(2); }
+                if value > 4096 {
+                    eprintln!("--memory-mib exceeds fixture safety ceiling");
+                    return ExitCode::from(2);
+                }
                 memory_mib = value;
             }
             "--cpu-burn-ms" => {
@@ -58,7 +60,10 @@ async fn main() -> ExitCode {
                     eprintln!("invalid --cpu-burn-ms");
                     return ExitCode::from(2);
                 };
-                if value > 10_000 { eprintln!("--cpu-burn-ms exceeds fixture safety ceiling"); return ExitCode::from(2); }
+                if value > 10_000 {
+                    eprintln!("--cpu-burn-ms exceeds fixture safety ceiling");
+                    return ExitCode::from(2);
+                }
                 cpu_burn_ms = value;
             }
             "--child-probe-count" => {
@@ -66,7 +71,10 @@ async fn main() -> ExitCode {
                     eprintln!("invalid --child-probe-count");
                     return ExitCode::from(2);
                 };
-                if value > 256 { eprintln!("--child-probe-count exceeds fixture safety ceiling"); return ExitCode::from(2); }
+                if value > 256 {
+                    eprintln!("--child-probe-count exceeds fixture safety ceiling");
+                    return ExitCode::from(2);
+                }
                 child_probe_count = value;
             }
             "--duration-ms" => {
@@ -155,7 +163,10 @@ async fn main() -> ExitCode {
                 handle_sigxcpu as *const () as libc::sighandler_t,
             );
             if previous == libc::SIG_ERR {
-                eprintln!("failed to install SIGXCPU observer: {}", std::io::Error::last_os_error());
+                eprintln!(
+                    "failed to install SIGXCPU observer: {}",
+                    std::io::Error::last_os_error()
+                );
                 return ExitCode::from(10);
             }
         }
@@ -199,16 +210,14 @@ async fn main() -> ExitCode {
         let mut value = 0_u64;
         while std::time::Instant::now() < until {
             #[cfg(target_os = "macos")]
-            if observe_cpu_limit_signal
-                && CPU_LIMIT_SIGNAL_RECEIVED.load(Ordering::Relaxed)
-            {
+            if observe_cpu_limit_signal && CPU_LIMIT_SIGNAL_RECEIVED.load(Ordering::Relaxed) {
                 break;
             }
             value = value.wrapping_mul(1664525).wrapping_add(1013904223);
         }
         #[cfg(target_os = "macos")]
-        let signal_observed = observe_cpu_limit_signal
-            && CPU_LIMIT_SIGNAL_RECEIVED.load(Ordering::Relaxed);
+        let signal_observed =
+            observe_cpu_limit_signal && CPU_LIMIT_SIGNAL_RECEIVED.load(Ordering::Relaxed);
         #[cfg(not(target_os = "macos"))]
         let signal_observed = false;
 
@@ -223,7 +232,10 @@ async fn main() -> ExitCode {
                 })
             );
         } else {
-            println!("{}", json!({"probe":"cpu","elapsed_ms":cpu_burn_ms,"checksum":value}));
+            println!(
+                "{}",
+                json!({"probe":"cpu","elapsed_ms":cpu_burn_ms,"checksum":value})
+            );
         }
         let _ = std::io::stdout().flush();
     }
@@ -231,13 +243,27 @@ async fn main() -> ExitCode {
         let executable = env::current_exe().expect("worker executable path");
         let mut children = Vec::new();
         for _ in 0..child_probe_count {
-            match Command::new(&executable).arg("--duration-ms").arg("30000").arg("--steps").arg("1")
-                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+            match Command::new(&executable)
+                .arg("--duration-ms")
+                .arg("30000")
+                .arg("--steps")
+                .arg("1")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
                 Ok(child) => children.push(child),
                 Err(error) => {
-                    println!("{}", json!({"probe":"processes","spawned":children.len(),"spawn_error":error.to_string()}));
+                    println!(
+                        "{}",
+                        json!({"probe":"processes","spawned":children.len(),"spawn_error":error.to_string()})
+                    );
                     let _ = std::io::stdout().flush();
-                    for mut child in children { let _ = child.kill(); let _ = child.wait(); }
+                    for mut child in children {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                    }
                     // A shortfall is an observable probe failure. The caller can
                     // distinguish a quota-rejected spawn from a completed probe.
                     return ExitCode::from(9);
@@ -246,7 +272,10 @@ async fn main() -> ExitCode {
         }
         println!("{}", json!({"probe":"processes","spawned":children.len()}));
         let _ = std::io::stdout().flush();
-        for mut child in children { let _ = child.kill(); let _ = child.wait(); }
+        for mut child in children {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 
     if let Some((path, delay)) = grandchild_mode {
@@ -278,7 +307,10 @@ async fn main() -> ExitCode {
             eprintln!("failed to spawn grandchild: {error}");
             return ExitCode::from(5);
         }
-        println!("{}", json!({"progress_percent": 10, "message": "Grandchild spawned"}));
+        println!(
+            "{}",
+            json!({"progress_percent": 10, "message": "Grandchild spawned"})
+        );
         let _ = std::io::stdout().flush();
         if parent_duration_ms > 0 {
             sleep(Duration::from_millis(parent_duration_ms)).await;

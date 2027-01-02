@@ -20,10 +20,7 @@ fn main() -> ExitCode {
 #[cfg(unix)]
 fn run_guardian() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.len() != 5
-        || args[0] != "--protocol=1"
-        || args[1] != "--pgid"
-        || args[3] != "--job-id"
+    if args.len() != 5 || args[0] != "--protocol=1" || args[1] != "--pgid" || args[3] != "--job-id"
     {
         eprintln!("invalid guardian arguments");
         return ExitCode::from(2);
@@ -78,7 +75,10 @@ fn run_guardian() -> ExitCode {
     }
 
     let error = io::Error::last_os_error();
-    let _ = writeln!(io::stderr(), "failed to kill anchored process group: {error}");
+    let _ = writeln!(
+        io::stderr(),
+        "failed to kill anchored process group: {error}"
+    );
     unsafe {
         libc::kill(libc::getpid(), libc::SIGKILL);
         libc::_exit(5);

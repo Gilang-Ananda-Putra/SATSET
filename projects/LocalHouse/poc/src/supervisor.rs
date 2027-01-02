@@ -3,7 +3,10 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     process::{ExitStatus, Stdio},
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -130,13 +133,35 @@ pub struct ResourceRequirements {
 }
 
 impl ResourceRequirements {
-    pub const fn all() -> Self { Self { memory: true, cpu: true, process_count: true } }
-    pub const fn cpu_only() -> Self { Self { memory: false, cpu: true, process_count: false } }
-    pub const fn none() -> Self { Self { memory: false, cpu: false, process_count: false } }
-    fn is_empty(self) -> bool { !self.memory && !self.cpu && !self.process_count }
+    pub const fn all() -> Self {
+        Self {
+            memory: true,
+            cpu: true,
+            process_count: true,
+        }
+    }
+    pub const fn cpu_only() -> Self {
+        Self {
+            memory: false,
+            cpu: true,
+            process_count: false,
+        }
+    }
+    pub const fn none() -> Self {
+        Self {
+            memory: false,
+            cpu: false,
+            process_count: false,
+        }
+    }
+    fn is_empty(self) -> bool {
+        !self.memory && !self.cpu && !self.process_count
+    }
 }
 impl Default for ResourceRequirements {
-    fn default() -> Self { Self::all() }
+    fn default() -> Self {
+        Self::all()
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -254,20 +279,34 @@ enum WaitOutcome {
     GuardianExited(std::io::Result<ExitStatus>),
 }
 
-fn missing_required_limits(requirements: ResourceRequirements, limits: &ResourceLimitInfo) -> Vec<&'static str> {
+fn missing_required_limits(
+    requirements: ResourceRequirements,
+    limits: &ResourceLimitInfo,
+) -> Vec<&'static str> {
     let mut missing = Vec::new();
     if requirements.is_empty() {
         missing.push("at least one resource requirement (none configured)");
         return missing;
     }
-    if requirements.memory && limits.memory_status != ResourceLimitStatus::Applied { missing.push("memory"); }
-    if requirements.cpu && limits.cpu_status != ResourceLimitStatus::Applied { missing.push("cpu"); }
-    if requirements.process_count && limits.pids_status != ResourceLimitStatus::Applied { missing.push("process_count"); }
+    if requirements.memory && limits.memory_status != ResourceLimitStatus::Applied {
+        missing.push("memory");
+    }
+    if requirements.cpu && limits.cpu_status != ResourceLimitStatus::Applied {
+        missing.push("cpu");
+    }
+    if requirements.process_count && limits.pids_status != ResourceLimitStatus::Applied {
+        missing.push("process_count");
+    }
     missing
 }
 
-fn worker_release_allowed(mode: ResourceEnforcementMode, requirements: ResourceRequirements, limits: &ResourceLimitInfo) -> bool {
-    mode == ResourceEnforcementMode::BestEffort || missing_required_limits(requirements, limits).is_empty()
+fn worker_release_allowed(
+    mode: ResourceEnforcementMode,
+    requirements: ResourceRequirements,
+    limits: &ResourceLimitInfo,
+) -> bool {
+    mode == ResourceEnforcementMode::BestEffort
+        || missing_required_limits(requirements, limits).is_empty()
 }
 
 impl ProcessSupervisor {
@@ -299,11 +338,7 @@ impl ProcessSupervisor {
         }
     }
 
-    pub async fn submit_demo(
-        &self,
-        duration_ms: u64,
-        steps: u8,
-    ) -> Result<JobRecord, SubmitError> {
+    pub async fn submit_demo(&self, duration_ms: u64, steps: u8) -> Result<JobRecord, SubmitError> {
         if duration_ms < 100 {
             return Err(SubmitError::InvalidDuration);
         }
@@ -330,11 +365,16 @@ impl ProcessSupervisor {
             return Err(SubmitError::InvalidDuration);
         }
         self.submit_args(vec![
-            "--flood-stdout-bytes".into(), stdout_bytes.to_string(),
-            "--flood-stderr-bytes".into(), stderr_bytes.to_string(),
-            "--duration-ms".into(), "100".into(),
-            "--steps".into(), "1".into(),
-        ]).await
+            "--flood-stdout-bytes".into(),
+            stdout_bytes.to_string(),
+            "--flood-stderr-bytes".into(),
+            stderr_bytes.to_string(),
+            "--duration-ms".into(),
+            "100".into(),
+            "--steps".into(),
+            "1".into(),
+        ])
+        .await
     }
 
     /// POC-only macOS RLIMIT_CPU probe. The worker reports SIGXCPU when the OS
@@ -365,18 +405,26 @@ impl ProcessSupervisor {
         cpu_burn_ms: u64,
         child_probe_count: usize,
     ) -> Result<JobRecord, SubmitError> {
-        if memory_mib > 4096 || cpu_burn_ms > 10_000 || child_probe_count > 256
+        if memory_mib > 4096
+            || cpu_burn_ms > 10_000
+            || child_probe_count > 256
             || (memory_mib == 0 && cpu_burn_ms == 0 && child_probe_count == 0)
         {
             return Err(SubmitError::InvalidDuration);
         }
         self.submit_args(vec![
-            "--memory-mib".into(), memory_mib.to_string(),
-            "--cpu-burn-ms".into(), cpu_burn_ms.to_string(),
-            "--child-probe-count".into(), child_probe_count.to_string(),
-            "--duration-ms".into(), "100".into(),
-            "--steps".into(), "1".into(),
-        ]).await
+            "--memory-mib".into(),
+            memory_mib.to_string(),
+            "--cpu-burn-ms".into(),
+            cpu_burn_ms.to_string(),
+            "--child-probe-count".into(),
+            child_probe_count.to_string(),
+            "--duration-ms".into(),
+            "100".into(),
+            "--steps".into(),
+            "1".into(),
+        ])
+        .await
     }
 
     pub async fn submit_tree_probe(
@@ -444,7 +492,6 @@ impl ProcessSupervisor {
         self.get(id).await.ok_or(SubmitError::NotFound)
     }
 
-
     /// Stop accepting new work, cancel active jobs, and await process-tree cleanup.
     pub async fn shutdown(&self, drain_timeout: Duration) -> Result<(), SubmitError> {
         self.shutting_down.store(true, Ordering::Release);
@@ -491,7 +538,11 @@ impl ProcessSupervisor {
     }
 
     /// BestEffort preserves historical behavior; Strict fails closed before worker release.
-    pub fn with_resource_enforcement(mut self, mode: ResourceEnforcementMode, requirements: ResourceRequirements) -> Self {
+    pub fn with_resource_enforcement(
+        mut self,
+        mode: ResourceEnforcementMode,
+        requirements: ResourceRequirements,
+    ) -> Self {
         self.enforcement_mode = mode;
         self.resource_requirements = requirements;
         self
@@ -701,8 +752,12 @@ impl ProcessSupervisor {
                         drop(child.stdin.take());
                         let cleanup = tree.close(&mut child).await;
                         let message = match cleanup {
-                            Ok(()) => format!("Process-group guardian setup failed; worker remained gated: {error}"),
-                            Err(cleanup_error) => format!("Process-group guardian setup failed; worker remained gated: {error}; process-tree cleanup failed: {cleanup_error}"),
+                            Ok(()) => format!(
+                                "Process-group guardian setup failed; worker remained gated: {error}"
+                            ),
+                            Err(cleanup_error) => format!(
+                                "Process-group guardian setup failed; worker remained gated: {error}; process-tree cleanup failed: {cleanup_error}"
+                            ),
                         };
                         self.update(
                             id,
@@ -711,7 +766,8 @@ impl ProcessSupervisor {
                             Some(message),
                             None,
                             Some(containment),
-                        ).await;
+                        )
+                        .await;
                         drop(permit);
                         return;
                     }
@@ -720,8 +776,13 @@ impl ProcessSupervisor {
                     drop(child.stdin.take());
                     let cleanup = tree.close(&mut child).await;
                     let message = match cleanup {
-                        Ok(()) => "Worker PID unavailable; process-group guardian could not be registered".into(),
-                        Err(error) => format!("Worker PID unavailable; guardian registration failed and tree cleanup failed: {error}"),
+                        Ok(()) => {
+                            "Worker PID unavailable; process-group guardian could not be registered"
+                                .into()
+                        }
+                        Err(error) => format!(
+                            "Worker PID unavailable; guardian registration failed and tree cleanup failed: {error}"
+                        ),
                     };
                     self.update(
                         id,
@@ -730,7 +791,8 @@ impl ProcessSupervisor {
                         Some(message),
                         None,
                         Some(containment),
-                    ).await;
+                    )
+                    .await;
                     drop(permit);
                     return;
                 }
@@ -748,7 +810,11 @@ impl ProcessSupervisor {
         )
         .await;
         let missing = missing_required_limits(self.resource_requirements, &resource_limits);
-        if !worker_release_allowed(self.enforcement_mode, self.resource_requirements, &resource_limits) {
+        if !worker_release_allowed(
+            self.enforcement_mode,
+            self.resource_requirements,
+            &resource_limits,
+        ) {
             // Close the release channel first. Even if process-tree cleanup reports
             // an error, the waiting fixture sees EOF and cannot start its workload.
             drop(child.stdin.take());
@@ -759,10 +825,24 @@ impl ProcessSupervisor {
                 let _ = tokio::time::timeout(Duration::from_secs(2), guardian.wait()).await;
             }
             let message = match cleanup {
-                Ok(()) => format!("Strict resource enforcement rejected worker; required limits not active: {}", missing.join(", ")),
-                Err(error) => format!("Strict resource enforcement rejected worker; required limits not active: {}; process-tree cleanup failed: {error}", missing.join(", ")),
+                Ok(()) => format!(
+                    "Strict resource enforcement rejected worker; required limits not active: {}",
+                    missing.join(", ")
+                ),
+                Err(error) => format!(
+                    "Strict resource enforcement rejected worker; required limits not active: {}; process-tree cleanup failed: {error}",
+                    missing.join(", ")
+                ),
             };
-            self.update(id, Some(JobStatus::Failed), None, Some(message), None, Some(containment)).await;
+            self.update(
+                id,
+                Some(JobStatus::Failed),
+                None,
+                Some(message),
+                None,
+                Some(containment),
+            )
+            .await;
             drop(permit);
             return;
         }
@@ -782,10 +862,13 @@ impl ProcessSupervisor {
                     id,
                     Some(JobStatus::Failed),
                     None,
-                    Some(format!("Worker release failed after resource setup: {error}")),
+                    Some(format!(
+                        "Worker release failed after resource setup: {error}"
+                    )),
                     None,
                     Some(containment),
-                ).await;
+                )
+                .await;
                 drop(permit);
                 return;
             }
@@ -804,7 +887,8 @@ impl ProcessSupervisor {
                 Some("Worker release channel was unavailable".into()),
                 None,
                 Some(containment),
-            ).await;
+            )
+            .await;
             drop(permit);
             return;
         }
@@ -934,8 +1018,10 @@ impl ProcessSupervisor {
                 cgroup_counter_delta(after.memory_max_events, baseline.memory_max_events);
             accounting.linux_memory_oom_events_delta =
                 cgroup_counter_delta(after.memory_oom_events, baseline.memory_oom_events);
-            accounting.linux_memory_oom_kill_events_delta =
-                cgroup_counter_delta(after.memory_oom_kill_events, baseline.memory_oom_kill_events);
+            accounting.linux_memory_oom_kill_events_delta = cgroup_counter_delta(
+                after.memory_oom_kill_events,
+                baseline.memory_oom_kill_events,
+            );
             accounting.linux_pids_max_events_delta =
                 cgroup_counter_delta(after.pids_max_events, baseline.pids_max_events);
             accounting.linux_cpu_usage_usec_delta =
@@ -986,8 +1072,16 @@ impl ProcessSupervisor {
 
         let (outcome, exit_code, message) = match (wait_outcome, cleanup_result) {
             (WaitOutcome::Cancelled, Ok(())) => {
-                let code = child.try_wait().ok().flatten().and_then(|status| status.code());
-                (JobStatus::Cancelled, code, "Cancelled; process tree closed".into())
+                let code = child
+                    .try_wait()
+                    .ok()
+                    .flatten()
+                    .and_then(|status| status.code());
+                (
+                    JobStatus::Cancelled,
+                    code,
+                    "Cancelled; process tree closed".into(),
+                )
             }
             (WaitOutcome::Cancelled, Err(error)) => (
                 JobStatus::Failed,
@@ -1035,7 +1129,9 @@ impl ProcessSupervisor {
             (WaitOutcome::GuardianExited(Ok(status)), Err(error)) => (
                 JobStatus::Failed,
                 status.code(),
-                format!("Process-group guardian exited ({status}) and tree cleanup failed: {error}"),
+                format!(
+                    "Process-group guardian exited ({status}) and tree cleanup failed: {error}"
+                ),
             ),
         };
 
@@ -1068,7 +1164,6 @@ impl ProcessSupervisor {
     }
 }
 
-
 #[cfg(any(target_os = "linux", test))]
 async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> ResourceLimitInfo {
     let memory = policy.job_memory_max_bytes.to_string();
@@ -1078,15 +1173,37 @@ async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> Resource
     let cpu_result = tokio::fs::write(path.join("cpu.max"), cpu.as_bytes()).await;
     let pids_result = tokio::fs::write(path.join("pids.max"), pids.as_bytes()).await;
 
-    let memory_status = if memory_result.is_ok() { ResourceLimitStatus::Applied } else { ResourceLimitStatus::Failed };
-    let cpu_status = if cpu_result.is_ok() { ResourceLimitStatus::Applied } else { ResourceLimitStatus::Failed };
-    let pids_status = if pids_result.is_ok() { ResourceLimitStatus::Applied } else { ResourceLimitStatus::Failed };
-    let applied = memory_status == ResourceLimitStatus::Applied && cpu_status == ResourceLimitStatus::Applied && pids_status == ResourceLimitStatus::Applied;
+    let memory_status = if memory_result.is_ok() {
+        ResourceLimitStatus::Applied
+    } else {
+        ResourceLimitStatus::Failed
+    };
+    let cpu_status = if cpu_result.is_ok() {
+        ResourceLimitStatus::Applied
+    } else {
+        ResourceLimitStatus::Failed
+    };
+    let pids_status = if pids_result.is_ok() {
+        ResourceLimitStatus::Applied
+    } else {
+        ResourceLimitStatus::Failed
+    };
+    let applied = memory_status == ResourceLimitStatus::Applied
+        && cpu_status == ResourceLimitStatus::Applied
+        && pids_status == ResourceLimitStatus::Applied;
 
     let mut applied_names = Vec::new();
     let mut failed_names = Vec::new();
-    for (name, status) in [("memory.max", memory_status), ("cpu.max", cpu_status), ("pids.max", pids_status)] {
-        if status == ResourceLimitStatus::Applied { applied_names.push(name); } else { failed_names.push(name); }
+    for (name, status) in [
+        ("memory.max", memory_status),
+        ("cpu.max", cpu_status),
+        ("pids.max", pids_status),
+    ] {
+        if status == ResourceLimitStatus::Applied {
+            applied_names.push(name);
+        } else {
+            failed_names.push(name);
+        }
     }
     ResourceLimitInfo {
         backend: "linux_cgroup_v2".into(),
@@ -1094,16 +1211,21 @@ async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> Resource
         memory_max: (memory_status == ResourceLimitStatus::Applied).then_some(memory),
         cpu_max: (cpu_status == ResourceLimitStatus::Applied).then_some(cpu),
         pids_max: (pids_status == ResourceLimitStatus::Applied).then_some(pids),
-        memory_status, cpu_status, pids_status,
+        memory_status,
+        cpu_status,
+        pids_status,
         detail: if applied {
             format!("Applied cgroup controls: {}", applied_names.join(", "))
         } else {
-            format!("Partial cgroup controls. Applied: {}; failed/unavailable: {}", applied_names.join(", "), failed_names.join(", "))
+            format!(
+                "Partial cgroup controls. Applied: {}; failed/unavailable: {}",
+                applied_names.join(", "),
+                failed_names.join(", ")
+            )
         },
         accounting: None,
     }
 }
-
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, Clone, Copy, Default)]
@@ -1127,7 +1249,9 @@ fn parse_cgroup_counter(contents: &str, key: &str) -> Option<u64> {
 
 #[cfg(target_os = "linux")]
 fn cgroup_counter_delta(after: Option<u64>, before: Option<u64>) -> Option<u64> {
-    after.zip(before).and_then(|(after, before)| after.checked_sub(before))
+    after
+        .zip(before)
+        .and_then(|(after, before)| after.checked_sub(before))
 }
 
 #[cfg(target_os = "linux")]
@@ -1137,8 +1261,12 @@ fn display_counter(value: Option<u64>) -> String {
 
 #[cfg(target_os = "linux")]
 async fn read_cgroup_counters(path: &Path) -> LinuxCgroupCounters {
-    let memory_events = tokio::fs::read_to_string(path.join("memory.events")).await.ok();
-    let pids_events = tokio::fs::read_to_string(path.join("pids.events")).await.ok();
+    let memory_events = tokio::fs::read_to_string(path.join("memory.events"))
+        .await
+        .ok();
+    let pids_events = tokio::fs::read_to_string(path.join("pids.events"))
+        .await
+        .ok();
     let cpu_stat = tokio::fs::read_to_string(path.join("cpu.stat")).await.ok();
 
     LinuxCgroupCounters {
@@ -1160,19 +1288,25 @@ async fn read_cgroup_counters(path: &Path) -> LinuxCgroupCounters {
     }
 }
 
-
 #[cfg(not(windows))]
-async fn apply_resource_limits(tree: &process_tree::ProcessTree, policy: ResourcePolicy) -> ResourceLimitInfo {
+async fn apply_resource_limits(
+    tree: &process_tree::ProcessTree,
+    policy: ResourcePolicy,
+) -> ResourceLimitInfo {
     #[cfg(target_os = "linux")]
     {
         let Some(path) = tree.cgroup_path().map(Path::to_path_buf) else {
             return ResourceLimitInfo {
-                backend: "process_group_fallback".into(), applied: false,
-                memory_max: None, cpu_max: None, pids_max: None,
+                backend: "process_group_fallback".into(),
+                applied: false,
+                memory_max: None,
+                cpu_max: None,
+                pids_max: None,
                 memory_status: ResourceLimitStatus::Unavailable,
                 cpu_status: ResourceLimitStatus::Unavailable,
                 pids_status: ResourceLimitStatus::Unavailable,
-                detail: "No delegated cgroup v2 is available; OS hard limits were not applied".into(),
+                detail: "No delegated cgroup v2 is available; OS hard limits were not applied"
+                    .into(),
                 accounting: None,
             };
         };
@@ -1187,8 +1321,7 @@ async fn apply_resource_limits(tree: &process_tree::ProcessTree, policy: Resourc
             memory_max: None,
             cpu_max: Some(format!(
                 "{}s_soft/{}s_hard_cpu_time_budget",
-                policy.macos_cpu_time_soft_limit_secs,
-                policy.macos_cpu_time_hard_limit_secs
+                policy.macos_cpu_time_soft_limit_secs, policy.macos_cpu_time_hard_limit_secs
             )),
             pids_max: None,
             memory_status: ResourceLimitStatus::NotSupported,
@@ -1196,8 +1329,7 @@ async fn apply_resource_limits(tree: &process_tree::ProcessTree, policy: Resourc
             pids_status: ResourceLimitStatus::NotSupported,
             detail: format!(
                 "RLIMIT_CPU configured before exec and inherited by descendants: soft={}s, hard={}s CPU time; macOS backend has no aggregate memory or process-count quota",
-                policy.macos_cpu_time_soft_limit_secs,
-                policy.macos_cpu_time_hard_limit_secs
+                policy.macos_cpu_time_soft_limit_secs, policy.macos_cpu_time_hard_limit_secs
             ),
             accounting: None,
         }
@@ -1206,17 +1338,20 @@ async fn apply_resource_limits(tree: &process_tree::ProcessTree, policy: Resourc
     {
         let _ = (tree, policy);
         ResourceLimitInfo {
-            backend: "unsupported_on_this_poc_platform".into(), applied: false,
-            memory_max: None, cpu_max: None, pids_max: None,
+            backend: "unsupported_on_this_poc_platform".into(),
+            applied: false,
+            memory_max: None,
+            cpu_max: None,
+            pids_max: None,
             memory_status: ResourceLimitStatus::NotSupported,
             cpu_status: ResourceLimitStatus::NotSupported,
             pids_status: ResourceLimitStatus::NotSupported,
-            detail: "Hard per-job CPU/RAM/process quotas are not implemented for this platform".into(),
+            detail: "Hard per-job CPU/RAM/process quotas are not implemented for this platform"
+                .into(),
             accounting: None,
         }
     }
 }
-
 
 #[cfg(windows)]
 fn read_windows_job_accounting(
@@ -1226,9 +1361,9 @@ fn read_windows_job_accounting(
     use windows_sys::Win32::{
         Foundation::HANDLE,
         System::JobObjects::{
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
-            QueryInformationJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
-            JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            QueryInformationJobObject,
         },
     };
 
@@ -1264,7 +1399,8 @@ fn read_windows_job_accounting(
         terminated_processes: basic_ok.then_some(basic.TotalTerminatedProcesses),
         page_faults: basic_ok.then_some(basic.TotalPageFaultCount),
         total_user_time_100ns: basic_ok.then(|| u64::try_from(basic.TotalUserTime).unwrap_or(0)),
-        total_kernel_time_100ns: basic_ok.then(|| u64::try_from(basic.TotalKernelTime).unwrap_or(0)),
+        total_kernel_time_100ns: basic_ok
+            .then(|| u64::try_from(basic.TotalKernelTime).unwrap_or(0)),
         linux_memory_max_events_delta: None,
         linux_memory_oom_events_delta: None,
         linux_memory_oom_kill_events_delta: None,
@@ -1275,13 +1411,27 @@ fn read_windows_job_accounting(
 
     let detail = format!(
         "Windows Job Object accounting: PeakJobMemoryUsed={} bytes; ActiveProcesses={}; TotalProcesses={}; TotalTerminatedProcesses={}; TotalPageFaultCount={}; TotalUserTime100ns={}; TotalKernelTime100ns={}; basic_query={}; extended_query={}",
-        accounting.peak_job_memory_bytes.map_or_else(|| "unavailable".into(), |v| v.to_string()),
-        accounting.active_processes.map_or_else(|| "unavailable".into(), |v| v.to_string()),
-        accounting.total_processes.map_or_else(|| "unavailable".into(), |v| v.to_string()),
-        accounting.terminated_processes.map_or_else(|| "unavailable".into(), |v| v.to_string()),
-        accounting.page_faults.map_or_else(|| "unavailable".into(), |v| v.to_string()),
-        accounting.total_user_time_100ns.map_or_else(|| "unavailable".into(), |v| v.to_string()),
-        accounting.total_kernel_time_100ns.map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting
+            .peak_job_memory_bytes
+            .map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting
+            .active_processes
+            .map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting
+            .total_processes
+            .map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting
+            .terminated_processes
+            .map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting
+            .page_faults
+            .map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting
+            .total_user_time_100ns
+            .map_or_else(|| "unavailable".into(), |v| v.to_string()),
+        accounting
+            .total_kernel_time_100ns
+            .map_or_else(|| "unavailable".into(), |v| v.to_string()),
         basic_error.map_or_else(|| "ok".into(), |error| format!("failed: {error}")),
         extended_error.map_or_else(|| "ok".into(), |error| format!("failed: {error}")),
     );
@@ -1289,25 +1439,33 @@ fn read_windows_job_accounting(
     (any_query_succeeded.then_some(accounting), detail)
 }
 
-
 #[cfg(windows)]
-fn apply_windows_job_limits(child: &tokio::process::Child, policy: &ResourcePolicy) -> (ResourceLimitInfo, Option<std::os::windows::io::OwnedHandle>) {
-    use std::{mem::size_of, os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle}};
+fn apply_windows_job_limits(
+    child: &tokio::process::Child,
+    policy: &ResourcePolicy,
+) -> (ResourceLimitInfo, Option<std::os::windows::io::OwnedHandle>) {
+    use std::{
+        mem::size_of,
+        os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+    };
     use windows_sys::Win32::{
         Foundation::HANDLE,
         System::JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, SetInformationJobObject,
+            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_CPU_RATE_CONTROL_ENABLE,
+            JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            JOB_OBJECT_LIMIT_JOB_MEMORY, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_BASIC_LIMIT_INFORMATION, JOBOBJECT_CPU_RATE_CONTROL_INFORMATION,
             JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_CPU_RATE_CONTROL_ENABLE, JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
-            JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_JOB_MEMORY,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE, JobObjectCpuRateControlInformation,
-            JobObjectExtendedLimitInformation,
+            JobObjectCpuRateControlInformation, JobObjectExtendedLimitInformation,
+            SetInformationJobObject,
         },
     };
     let failed = |detail: String| ResourceLimitInfo {
-        backend: "windows_job_object".into(), applied: false,
-        memory_max: None, cpu_max: None, pids_max: None,
+        backend: "windows_job_object".into(),
+        applied: false,
+        memory_max: None,
+        cpu_max: None,
+        pids_max: None,
         memory_status: ResourceLimitStatus::Failed,
         cpu_status: ResourceLimitStatus::Failed,
         pids_status: ResourceLimitStatus::Failed,
@@ -1315,8 +1473,11 @@ fn apply_windows_job_limits(child: &tokio::process::Child, policy: &ResourcePoli
         accounting: None,
     };
     let unavailable = |detail: String| ResourceLimitInfo {
-        backend: "windows_job_object".into(), applied: false,
-        memory_max: None, cpu_max: None, pids_max: None,
+        backend: "windows_job_object".into(),
+        applied: false,
+        memory_max: None,
+        cpu_max: None,
+        pids_max: None,
         memory_status: ResourceLimitStatus::Unavailable,
         cpu_status: ResourceLimitStatus::Unavailable,
         pids_status: ResourceLimitStatus::Unavailable,
@@ -1325,12 +1486,20 @@ fn apply_windows_job_limits(child: &tokio::process::Child, policy: &ResourcePoli
     };
     let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
     if raw_job.is_null() {
-        return (unavailable(format!("CreateJobObjectW failed: {}", std::io::Error::last_os_error())), None);
+        return (
+            unavailable(format!(
+                "CreateJobObjectW failed: {}",
+                std::io::Error::last_os_error()
+            )),
+            None,
+        );
     }
     let job = unsafe { OwnedHandle::from_raw_handle(raw_job as _) };
     let extended = JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
         BasicLimitInformation: JOBOBJECT_BASIC_LIMIT_INFORMATION {
-            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_JOB_MEMORY | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
+            LimitFlags: JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                | JOB_OBJECT_LIMIT_JOB_MEMORY
+                | JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
             ActiveProcessLimit: policy.job_pids_max,
             ..Default::default()
         },
@@ -1338,48 +1507,78 @@ fn apply_windows_job_limits(child: &tokio::process::Child, policy: &ResourcePoli
         ..Default::default()
     };
     let extended_ok = unsafe {
-        SetInformationJobObject(job.as_raw_handle() as HANDLE, JobObjectExtendedLimitInformation,
+        SetInformationJobObject(
+            job.as_raw_handle() as HANDLE,
+            JobObjectExtendedLimitInformation,
             (&extended as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32) != 0
+            size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+        ) != 0
     };
     if !extended_ok {
-        return (failed(format!("SetInformationJobObject(extended limits) failed: {}", std::io::Error::last_os_error())), None);
+        return (
+            failed(format!(
+                "SetInformationJobObject(extended limits) failed: {}",
+                std::io::Error::last_os_error()
+            )),
+            None,
+        );
     }
     let cpu = JOBOBJECT_CPU_RATE_CONTROL_INFORMATION {
         ControlFlags: JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP,
         Anonymous: JOBOBJECT_CPU_RATE_CONTROL_INFORMATION_0 { CpuRate: 5_000 },
     };
     let cpu_ok = unsafe {
-        SetInformationJobObject(job.as_raw_handle() as HANDLE, JobObjectCpuRateControlInformation,
+        SetInformationJobObject(
+            job.as_raw_handle() as HANDLE,
+            JobObjectCpuRateControlInformation,
             (&cpu as *const JOBOBJECT_CPU_RATE_CONTROL_INFORMATION).cast(),
-            size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32) != 0
+            size_of::<JOBOBJECT_CPU_RATE_CONTROL_INFORMATION>() as u32,
+        ) != 0
     };
     if !cpu_ok {
-        return (failed(format!("CPU hard-cap setup failed: {}", std::io::Error::last_os_error())), None);
+        return (
+            failed(format!(
+                "CPU hard-cap setup failed: {}",
+                std::io::Error::last_os_error()
+            )),
+            None,
+        );
     }
     let Some(process) = child.raw_handle().map(|handle| handle as HANDLE) else {
-        return (failed("Tokio child process handle was unavailable for Job Object assignment".into()), None);
+        return (
+            failed("Tokio child process handle was unavailable for Job Object assignment".into()),
+            None,
+        );
     };
     let assigned = unsafe { AssignProcessToJobObject(job.as_raw_handle() as HANDLE, process) != 0 };
     if !assigned {
-        return (failed(format!("AssignProcessToJobObject failed (nested jobs may be restricted): {}", std::io::Error::last_os_error())), None);
+        return (
+            failed(format!(
+                "AssignProcessToJobObject failed (nested jobs may be restricted): {}",
+                std::io::Error::last_os_error()
+            )),
+            None,
+        );
     }
     (
         ResourceLimitInfo {
-            backend: "windows_job_object".into(), applied: true,
+            backend: "windows_job_object".into(),
+            applied: true,
             memory_max: Some(policy.job_memory_max_bytes.to_string()),
             cpu_max: Some("hard_cap_50_percent_of_system_cpu".into()),
             pids_max: Some(policy.job_pids_max.to_string()),
             memory_status: ResourceLimitStatus::Applied,
             cpu_status: ResourceLimitStatus::Applied,
             pids_status: ResourceLimitStatus::Applied,
-            detail: format!("Windows Job Object limits applied before worker release: {} bytes job commit, 50% CPU hard cap, {} active processes", policy.job_memory_max_bytes, policy.job_pids_max),
+            detail: format!(
+                "Windows Job Object limits applied before worker release: {} bytes job commit, 50% CPU hard cap, {} active processes",
+                policy.job_memory_max_bytes, policy.job_pids_max
+            ),
             accounting: None,
         },
         Some(job),
     )
 }
-
 
 #[cfg(test)]
 mod resource_control_tests {
@@ -1402,8 +1601,14 @@ mod resource_control_tests {
         let info = write_cgroup_controls(&path, &policy).await;
 
         assert!(info.applied, "{}", info.detail);
-        assert_eq!(fs::read_to_string(path.join("memory.max")).unwrap(), "1073741824");
-        assert_eq!(fs::read_to_string(path.join("cpu.max")).unwrap(), "200000 100000");
+        assert_eq!(
+            fs::read_to_string(path.join("memory.max")).unwrap(),
+            "1073741824"
+        );
+        assert_eq!(
+            fs::read_to_string(path.join("cpu.max")).unwrap(),
+            "200000 100000"
+        );
         assert_eq!(fs::read_to_string(path.join("pids.max")).unwrap(), "64");
         let _ = fs::remove_dir_all(path);
     }
@@ -1444,7 +1649,6 @@ mod resource_control_tests {
         let _ = fs::remove_dir_all(path);
     }
 }
-
 
 #[cfg(test)]
 mod enforcement_policy_tests {
@@ -1495,21 +1699,33 @@ mod enforcement_policy_tests {
 
         assert_eq!(
             missing_required_limits(
-                ResourceRequirements { memory: true, cpu: false, process_count: false },
+                ResourceRequirements {
+                    memory: true,
+                    cpu: false,
+                    process_count: false
+                },
                 &unavailable,
             ),
             vec!["memory"],
         );
         assert_eq!(
             missing_required_limits(
-                ResourceRequirements { memory: false, cpu: true, process_count: false },
+                ResourceRequirements {
+                    memory: false,
+                    cpu: true,
+                    process_count: false
+                },
                 &unavailable,
             ),
             vec!["cpu"],
         );
         assert_eq!(
             missing_required_limits(
-                ResourceRequirements { memory: false, cpu: false, process_count: true },
+                ResourceRequirements {
+                    memory: false,
+                    cpu: false,
+                    process_count: true
+                },
                 &unavailable,
             ),
             vec!["process_count"],
@@ -1563,7 +1779,6 @@ mod enforcement_policy_tests {
     }
 }
 
-
 #[cfg(test)]
 mod resource_limit_compatibility_tests {
     use super::*;
@@ -1605,7 +1820,10 @@ mod resource_limit_compatibility_tests {
 
     #[test]
     fn default_enforcement_configuration_remains_best_effort() {
-        assert_eq!(ResourceEnforcementMode::default(), ResourceEnforcementMode::BestEffort);
+        assert_eq!(
+            ResourceEnforcementMode::default(),
+            ResourceEnforcementMode::BestEffort
+        );
         assert_eq!(ResourceRequirements::default(), ResourceRequirements::all());
     }
 }

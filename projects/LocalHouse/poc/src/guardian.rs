@@ -7,12 +7,7 @@
 
 #[cfg(unix)]
 mod unix {
-    use std::{
-        io,
-        path::PathBuf,
-        process::ExitStatus,
-        time::Duration,
-    };
+    use std::{io, path::PathBuf, process::ExitStatus, time::Duration};
 
     use tokio::{
         io::{AsyncBufReadExt, BufReader},
@@ -43,7 +38,12 @@ mod unix {
             let pgid = i32::try_from(worker_pid)
                 .ok()
                 .filter(|value| *value > 1)
-                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid worker process-group id"))?;
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "invalid worker process-group id",
+                    )
+                })?;
 
             let executable = guardian_executable_path()?;
             let mut command = Command::new(executable);
@@ -61,12 +61,14 @@ mod unix {
             // kill_on_drop intentionally remains false. Dropping the lease must
             // let the guardian observe EOF and kill the anchored group itself.
             let mut child = command.spawn()?;
-            let lease = child.stdin.take().ok_or_else(|| {
-                io::Error::other("guardian control pipe was not created")
-            })?;
-            let stdout = child.stdout.take().ok_or_else(|| {
-                io::Error::other("guardian readiness pipe was not created")
-            })?;
+            let lease = child
+                .stdin
+                .take()
+                .ok_or_else(|| io::Error::other("guardian control pipe was not created"))?;
+            let stdout = child
+                .stdout
+                .take()
+                .ok_or_else(|| io::Error::other("guardian readiness pipe was not created"))?;
 
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
@@ -75,7 +77,10 @@ mod unix {
             match ready {
                 Ok(Ok(read)) if read > 0 && line.trim_end() == expected => {
                     drop(reader);
-                    Ok(Self { lease: Some(lease), child })
+                    Ok(Self {
+                        lease: Some(lease),
+                        child,
+                    })
                 }
                 Ok(Ok(_)) => {
                     drop(reader);
