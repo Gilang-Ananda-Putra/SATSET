@@ -23,7 +23,7 @@ async fn main() {
 
     let supervisor = ProcessSupervisor::new(worker_path(), 2, 8, Duration::from_secs(30));
     let shutdown_supervisor = supervisor.clone();
-    let app = Router::new()
+    let mut app = Router::new()
         .route(
             "/health",
             get(|| async { Json(json!({"status": "ok", "service": "localhouse-poc"})) }),
