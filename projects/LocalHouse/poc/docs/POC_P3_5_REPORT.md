@@ -98,6 +98,17 @@ cargo build --bins
 
 The server, worker fixture, and `localhouse-process-guardian` must be deployed from the same build output. On Unix process-group fallback/macOS, the supervisor locates the guardian executable beside the Cargo target binaries. Building only the server or only the integration-test target does not guarantee that the guardian executable is present.
 
+## P3.5.4: Axum server owner-crash test path
+
+The actual server entry point supports two test-only environment settings:
+
+- `LOCALHOUSE_BIND_ADDR`: overrides the listen address only when the parsed address is loopback. Non-loopback addresses are rejected.
+- `LOCALHOUSE_ENABLE_TEST_ENDPOINTS=1`: mounts `POST /jobs/test-tree`. This route is not mounted during normal runs.
+
+The integration test starts the `localhouse-server` binary on an ephemeral loopback port, waits for `GET /health`, submits a tree probe through HTTP, and polls `GET /jobs/{id}` until the worker reports that its grandchild is active. The test then terminates the actual server process without graceful shutdown and checks that the grandchild's delayed marker is not written.
+
+On a Linux host selecting delegated cgroup v2, the test cancels the job normally and reports a safe skip rather than intentionally orphaning a cgroup-managed worker. That branch does not establish cgroup crash-recovery behavior. The hosted CI Linux runner used the process-group fallback path; delegated-cgroup recovery still needs a separately delegated host.
+
 ## Verification
 
 ### Tests added
@@ -107,7 +118,7 @@ The server, worker fixture, and `localhouse-process-guardian` must be deployed f
 - `abrupt_owner_process_exit_stops_worker_and_grandchild`: starts the dedicated `localhouse-owner-crash-fixture`, waits until its `ProcessSupervisor` reports an active grandchild, then forcibly terminates the owner process. The test verifies that the delayed grandchild marker is not written on Linux process-group fallback, macOS process group, and Windows Job Object.
 - If a Linux host selects delegated cgroup v2 instead of process-group fallback, the fixture uses a bounded safe-skip path and cleans up normally. That branch is not counted as cgroup crash-recovery evidence.
 
-The forced-owner test verifies the process that owns the `ProcessSupervisor` instance and its native backend handles. It does not launch or kill the Axum `localhouse-server` executable through its HTTP interface; that end-to-end server path remains separate follow-up coverage.
+The P3.5.3 forced-owner test verifies the process that owns the `ProcessSupervisor` instance and its native backend handles. P3.5.4 separately launches and forcibly terminates the actual Axum `localhouse-server` executable through an active HTTP job.
 
 ### CI verification: run #113, P3.5.1
 
