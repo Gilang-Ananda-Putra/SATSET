@@ -1,6 +1,6 @@
 use std::{path::PathBuf, time::Duration};
 
-use localhouse_rust_poc::supervisor::{JobStatus, ProcessSupervisor, SubmitError};
+use localhouse_rust_poc::supervisor::{JobStatus, ProcessSupervisor, ResourceEnforcementMode, ResourceLimitStatus, ResourceRequirements, SubmitError};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
@@ -341,4 +341,57 @@ async fn opt_in_resource_exhaustion_probe_reports_enforcement_capability() {
     if limits.applied {
         assert!(limits.memory_max.is_some() || limits.pids_max.is_some(), "{}", limits.detail);
     }
+}
+
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn strict_mode_rejects_unsupported_memory_before_worker_release() {
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        1,
+        1,
+        Duration::from_secs(5),
+    )
+    .with_resource_enforcement(
+        ResourceEnforcementMode::Strict,
+        ResourceRequirements {
+            memory: true,
+            cpu: false,
+            process_count: false,
+        },
+    );
+
+    let job = supervisor.submit_demo(200, 1).await.unwrap();
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+
+    assert_eq!(finished.status, JobStatus::Failed);
+    assert!(finished.message.contains("memory"));
+    assert_eq!(finished.progress_percent, 0, "worker workload must not start");
+    let limits = finished.resource_limits.expect("resource capability report");
+    assert_eq!(limits.memory_status, ResourceLimitStatus::NotSupported);
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn strict_mode_accepts_supported_cpu_only_requirement_on_macos() {
+    let supervisor = ProcessSupervisor::new(
+        worker_path(),
+        1,
+        1,
+        Duration::from_secs(5),
+    )
+    .with_resource_enforcement(
+        ResourceEnforcementMode::Strict,
+        ResourceRequirements::cpu_only(),
+    );
+
+    let job = supervisor.submit_demo(200, 1).await.unwrap();
+    let finished = wait_for_terminal(&supervisor, job.id).await;
+
+    assert_eq!(finished.status, JobStatus::Completed);
+    let limits = finished.resource_limits.expect("resource capability report");
+    assert_eq!(limits.cpu_status, ResourceLimitStatus::Applied);
+    assert_eq!(limits.memory_status, ResourceLimitStatus::NotSupported);
+    assert_eq!(limits.pids_status, ResourceLimitStatus::NotSupported);
 }
