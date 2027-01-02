@@ -999,3 +999,120 @@ mod resource_control_tests {
         let _ = fs::remove_dir_all(path);
     }
 }
+
+
+#[cfg(test)]
+mod enforcement_policy_tests {
+    use super::*;
+
+    fn limits(
+        memory: ResourceLimitStatus,
+        cpu: ResourceLimitStatus,
+        pids: ResourceLimitStatus,
+    ) -> ResourceLimitInfo {
+        ResourceLimitInfo {
+            backend: "test_backend".into(),
+            applied: memory == ResourceLimitStatus::Applied
+                && cpu == ResourceLimitStatus::Applied
+                && pids == ResourceLimitStatus::Applied,
+            memory_max: None,
+            cpu_max: None,
+            pids_max: None,
+            memory_status: memory,
+            cpu_status: cpu,
+            pids_status: pids,
+            detail: "synthetic capability report".into(),
+        }
+    }
+
+    #[test]
+    fn best_effort_preserves_worker_release_when_limits_are_unavailable() {
+        let report = limits(
+            ResourceLimitStatus::Unavailable,
+            ResourceLimitStatus::Failed,
+            ResourceLimitStatus::NotSupported,
+        );
+        assert!(worker_release_allowed(
+            ResourceEnforcementMode::BestEffort,
+            ResourceRequirements::all(),
+            &report,
+        ));
+    }
+
+    #[test]
+    fn strict_rejects_each_missing_required_resource_independently() {
+        let unavailable = limits(
+            ResourceLimitStatus::NotSupported,
+            ResourceLimitStatus::Unavailable,
+            ResourceLimitStatus::Failed,
+        );
+
+        assert_eq!(
+            missing_required_limits(
+                ResourceRequirements { memory: true, cpu: false, process_count: false },
+                &unavailable,
+            ),
+            vec!["memory"],
+        );
+        assert_eq!(
+            missing_required_limits(
+                ResourceRequirements { memory: false, cpu: true, process_count: false },
+                &unavailable,
+            ),
+            vec!["cpu"],
+        );
+        assert_eq!(
+            missing_required_limits(
+                ResourceRequirements { memory: false, cpu: false, process_count: true },
+                &unavailable,
+            ),
+            vec!["process_count"],
+        );
+    }
+
+    #[test]
+    fn strict_rejects_partial_capability_application() {
+        let report = limits(
+            ResourceLimitStatus::Applied,
+            ResourceLimitStatus::Applied,
+            ResourceLimitStatus::Failed,
+        );
+        assert!(!worker_release_allowed(
+            ResourceEnforcementMode::Strict,
+            ResourceRequirements::all(),
+            &report,
+        ));
+        assert_eq!(
+            missing_required_limits(ResourceRequirements::all(), &report),
+            vec!["process_count"],
+        );
+    }
+
+    #[test]
+    fn strict_accepts_only_the_resources_explicitly_required_and_applied() {
+        let report = limits(
+            ResourceLimitStatus::NotSupported,
+            ResourceLimitStatus::Applied,
+            ResourceLimitStatus::NotSupported,
+        );
+        assert!(worker_release_allowed(
+            ResourceEnforcementMode::Strict,
+            ResourceRequirements::cpu_only(),
+            &report,
+        ));
+    }
+
+    #[test]
+    fn strict_rejects_an_empty_requirement_set() {
+        let report = limits(
+            ResourceLimitStatus::Applied,
+            ResourceLimitStatus::Applied,
+            ResourceLimitStatus::Applied,
+        );
+        assert!(!worker_release_allowed(
+            ResourceEnforcementMode::Strict,
+            ResourceRequirements::none(),
+            &report,
+        ));
+    }
+}
