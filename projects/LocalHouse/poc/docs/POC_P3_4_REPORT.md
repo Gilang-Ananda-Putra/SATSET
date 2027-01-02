@@ -155,5 +155,5 @@ Important distinctions:
 - [x] Add a bounded worker probe that handles and reports SIGXCPU.
 - [x] Store the observed OS signal in the job resource-limit detail.
 - [x] Add a macOS-only integration test using a 2s soft / 4s hard CPU-time budget.
-- [ ] Verify the macOS integration test in GitHub Actions.
+- [x] Verify the macOS integration test in GitHub Actions (CI #101: macOS test passed; all three platform jobs passed).
 - [ ] Verify the same signal behavior on a physical macOS host.
