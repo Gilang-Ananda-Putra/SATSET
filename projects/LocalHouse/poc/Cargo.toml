@@ -18,6 +18,10 @@ path = "src/bin/worker-fixture.rs"
 name = "localhouse-process-guardian"
 path = "src/bin/process-guardian.rs"
 
+[[bin]]
+name = "localhouse-owner-crash-fixture"
+path = "src/bin/owner-crash-fixture.rs"
+
 [dependencies]
 axum = { version = "0.8.9", features = ["json"] }
 child-tree = { version = "=0.2.7", features = ["tokio"] }
