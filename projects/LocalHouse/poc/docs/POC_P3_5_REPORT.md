@@ -174,6 +174,21 @@ The regular matrix must continue to compile, lint, and test on Ubuntu, Windows, 
 - Claiming equivalent memory, CPU, or process-count enforcement across operating systems.
 - Replacing the existing Strict resource worker-release gate.
 
+## P3.5.1: Task-abort cleanup baseline
+
+### Implemented
+
+- Added `aborting_task_drops_process_tree_and_kills_descendants` to the cross-platform supervisor integration tests.
+- The test starts a worker behind the existing release gate, waits until the grandchild confirms startup, then aborts the Tokio task that owns the process-tree guard.
+- The test verifies that the delayed grandchild does not write its marker after the task has been aborted.
+- This is intentionally separate from API cancellation, timeout, graceful shutdown, and abrupt server-process termination.
+
+### Evidence boundary
+
+The test is a direct verification of the process-tree guard's drop behavior under task abort. It does not prove that a detached guardian exists, that the entire server can crash safely, or that all process-group escape cases are contained.
+
+GitHub Actions verification for this test is pending. The owner-process crash tests and guardian protocol remain unimplemented.
+
 ## Implementation sequencing
 
 P3.5 should be implemented in small, independently verifiable slices:
