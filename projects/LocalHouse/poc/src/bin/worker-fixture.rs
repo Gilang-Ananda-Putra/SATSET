@@ -161,7 +161,9 @@ async fn main() -> ExitCode {
                     println!("{}", json!({"probe":"processes","spawned":children.len(),"spawn_error":error.to_string()}));
                     let _ = std::io::stdout().flush();
                     for mut child in children { let _ = child.kill(); let _ = child.wait(); }
-                    return ExitCode::SUCCESS;
+                    // A shortfall is an observable probe failure. The caller can
+                    // distinguish a quota-rejected spawn from a completed probe.
+                    return ExitCode::from(9);
                 }
             }
         }
