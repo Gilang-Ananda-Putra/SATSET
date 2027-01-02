@@ -36,6 +36,10 @@ Earlier phase reports:
 - [POC_P3_1_REPORT.md](docs/POC_P3_1_REPORT.md)
 - [POC_P3_2_REPORT.md](docs/POC_P3_2_REPORT.md)
 
+## OS-level resource verification
+
+See [POC_P3_4_REPORT.md](docs/POC_P3_4_REPORT.md) for opt-in memory and process-count quota probes. These tests are intentionally excluded from ordinary CI stress execution and must only run on disposable Linux/Windows hosts.
+
 ## Process-tree containment
 
 See [PROCESS_TREE_POC.md](docs/PROCESS_TREE_POC.md) for the backend guarantees and test plan.
