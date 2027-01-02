@@ -27,3 +27,18 @@ With `LOCALHOUSE_RUN_CGROUP_RECOVERY=1`, fallback is not accepted:
 A process-group fallback, missing unified cgroup v2 mount, missing delegated scope, zero stale cgroups selected, or a surviving marker is a test failure. Only a run satisfying all five conditions is evidence of delegated-cgroup crash recovery.
 
 Without the opt-in environment variable, the integration test reports a safe skip and makes no recovery claim.
+
+## Execution result: PASS
+
+- Run: https://github.com/Gilang-Ananda-Putra/SATSET/actions/runs/53257135685
+- Branch/commit: `validation/delegated-cgroup-recovery` / `1ba3b315f89b9f3e06f64a77fa07adeca516a06b`
+- Dedicated job: `Linux delegated cgroup v2 stale recovery` completed successfully.
+- Unified hierarchy: `cgroup2fs`.
+- Selected backend: `linux_cgroup_v2`.
+- Delegated scope: `/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/run-p3040-i4741.scope`.
+- Controllers: `cpu memory pids`.
+- Stale sweep selected: `1` cgroup.
+- Delayed grandchild marker: absent after recovery.
+- Test result: `1 passed; 0 failed`.
+
+This proves the stale-cgroup recovery path on a delegated cgroup v2 runner. It does not prove concurrent/repeated abrupt owner crashes on this backend; that remains a separate acceptance item.

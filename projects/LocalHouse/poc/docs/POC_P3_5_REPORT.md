@@ -2,7 +2,7 @@
 
 ## Status
 
-**P3.5.1 through P3.5.5 concurrent/repeated crash tests are verified in GitHub Actions #150 on Ubuntu, macOS, and Windows. P3.5 is not fully complete.** Task abort, Unix guardian lease behavior, forced termination of a process hosting `ProcessSupervisor`, actual Axum server termination with active HTTP jobs, concurrent job isolation, and repeated abrupt server exits pass on the tested process-group and Windows Job Object backends. Linux delegated-cgroup stale recovery and equivalent crash verification on a host with delegated cgroup v2 remain open. The cgroup recovery probe is present but was safely skipped on hosted CI because delegated controllers were unavailable; the rustfmt check also remains non-blocking.
+**P3.5.5 concurrent/repeated crash tests are verified in GitHub Actions #150, and Linux delegated-cgroup stale recovery is now verified in the dedicated job in CI #154. P3.5 is not fully complete.** Task abort, Unix guardian lease behavior, forced owner/server termination, concurrent job isolation, and repeated abrupt server exits pass on Linux process-group fallback, macOS process group, and Windows Job Object. The separate Linux delegated cgroup v2 validation selected the real `linux_cgroup_v2` backend, swept one stale cgroup after owner termination, and prevented the grandchild marker. Concurrent/repeated forced owner-crash coverage on the delegated-cgroup backend and a blocking rustfmt gate remain open.
 
 P3.5 follows the P3 hardening candidate for independent supervisor guardian/recovery after P3.4 established OS resource-enforcement evidence.
 
@@ -191,7 +191,7 @@ The P3.5.3 forced-owner fixture process hosts `ProcessSupervisor` directly; P3.5
 - [x] Forcibly terminate the process hosting `ProcessSupervisor` and verify macOS process-group guardian cleanup (CI #139).
 - [x] Verify Windows Job Object kill-on-close behavior with a forced supervisor-owner exit test (CI #139).
 - [x] Exercise forced termination through the actual Axum `localhouse-server` executable with an in-flight HTTP job on Ubuntu process-group fallback, macOS process group, and Windows Job Object (CI #144).
-- [ ] Verify Linux delegated-cgroup stale recovery on a host with delegated cgroup v2.
+- [x] Verify Linux delegated-cgroup stale recovery on a delegated user scope with `cpu memory pids` controllers (dedicated CI #154; one stale cgroup selected and grandchild marker prevented).
 - [x] Verify per-job isolation under concurrent cancellation and repeated abrupt server exits on Linux process-group fallback, macOS process group, and Windows Job Object (CI #150). Delegated cgroup v2 remains a separate open verification target.
 - [ ] Make rustfmt a blocking CI gate after the existing source formatting is normalized.
 
@@ -243,6 +243,18 @@ systemd-run --user --scope -p Delegate=yes env LOCALHOUSE_RUN_CGROUP_RECOVERY=1 
 
 The child-tree recovery function is designed to sweep cgroups left by dead owners and retries cleanup; it kills remaining members only when the recorded owner and current process share PID and time namespaces. See the [API documentation](https://docs.rs/child-tree/latest/child_tree/linux/fn.sweep_stale_cgroups.html).
 
+### CI verification: run #154, delegated-cgroup stale recovery
+
+- Commit: `1ba3b315f89b9f3e06f64a77fa07adeca516a06b` on branch `validation/delegated-cgroup-recovery`.
+- Run: https://github.com/Gilang-Ananda-Putra/SATSET/actions/runs/53257135685
+- Dedicated job: `Linux delegated cgroup v2 stale recovery`, conclusion `success`.
+- The runner confirmed a unified cgroup v2 mount and ran the test inside a systemd delegated user scope.
+- Runtime evidence: `backend=linux_cgroup_v2`; scope `/sys/fs/cgroup/user.slice/user-1001.slice/user@1001.service/app.slice/run-p3040-i4741.scope`; available controllers `cpu memory pids`.
+- After the owner process was forcibly terminated, `child_tree::linux::sweep_stale_cgroups()` selected **1 stale cgroup**. The grandchild's delayed marker remained absent.
+- Exact test result: `1 passed; 0 failed` in 2.53 seconds.
+- This is real delegated-cgroup stale-recovery evidence. It is not the previous safe-skip result and is not inferred from the Linux process-group fallback run.
+- The workflow run contains other cross-platform jobs; this entry records the dedicated delegated-cgroup job specifically, not an overall run conclusion.
+
 ### 4. CI result and remaining acceptance criteria
 
 - [x] Concurrent job cancellation leaves a sibling job running and able to complete on Linux process-group fallback, macOS process group, and Windows Job Object (CI #150).
@@ -250,7 +262,7 @@ The child-tree recovery function is designed to sweep cgroups left by dead owner
 - [x] A separately gated Linux delegated-cgroup owner-crash recovery test is implemented.
 - [x] Ubuntu, macOS, and Windows Clippy and test jobs passed (CI #150).
 - [x] Windows Job Object memory and active-process stress tests passed (CI #150).
-- [ ] Run the opt-in stale-cgroup test on a host that actually selects delegated cgroup v2. The standard CI execution leaves the opt-in environment variable unset and therefore safely skips this test.
+- [x] Run the opt-in stale-cgroup test on a delegated Linux cgroup v2 host (CI #154; `linux_cgroup_v2`, one stale cgroup selected, marker prevented). The standard CI execution leaves the opt-in environment variable unset and therefore safely skips this test.
 - [ ] Verify concurrent/repeated forced owner crashes on a delegated-cgroup host; process-group fallback results do not satisfy this.
 - [ ] Make rustfmt a blocking CI gate after the existing source formatting is normalized.
 
