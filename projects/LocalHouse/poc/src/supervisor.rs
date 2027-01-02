@@ -101,12 +101,12 @@ impl From<child_tree::Containment> for ContainmentInfo {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ResourceEnforcementMode { BestEffort, Strict }
-
-impl Default for ResourceEnforcementMode {
-    fn default() -> Self { Self::BestEffort }
+pub enum ResourceEnforcementMode {
+    #[default]
+    BestEffort,
+    Strict,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,12 +126,15 @@ impl Default for ResourceRequirements {
     fn default() -> Self { Self::all() }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum ResourceLimitStatus { Applied, Unavailable, Failed, NotSupported, NotRequested }
-
-impl Default for ResourceLimitStatus {
-    fn default() -> Self { Self::Unavailable }
+pub enum ResourceLimitStatus {
+    Applied,
+    #[default]
+    Unavailable,
+    Failed,
+    NotSupported,
+    NotRequested,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
