@@ -106,6 +106,12 @@ jobs:
             env LOCALHOUSE_RUN_CGROUP_RECOVERY=1 \
             cargo test --test recovery opt_in_linux_cgroup_owner_crash_recovery_is_swept_on_startup -- --exact --nocapture
 
+      - name: Run concurrent and repeated owner crashes in a delegated user scope
+        run: |
+          systemd-run --user --scope -p Delegate=yes \
+            env LOCALHOUSE_RUN_CGROUP_RECOVERY=1 \
+            cargo test --test recovery opt_in_linux_cgroup_concurrent_repeated_owner_crashes_are_swept -- --exact --nocapture
+
   windows-resource-enforcement:
     name: Windows Job Object quota stress evidence
     runs-on: windows-latest
