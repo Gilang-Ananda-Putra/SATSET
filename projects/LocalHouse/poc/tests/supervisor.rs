@@ -1,6 +1,10 @@
 use std::{path::PathBuf, time::Duration};
 
-use localhouse_rust_poc::supervisor::{JobStatus, ProcessSupervisor, ResourceEnforcementMode, ResourceLimitStatus, ResourceRequirements, SubmitError};
+use localhouse_rust_poc::supervisor::{JobStatus, ProcessSupervisor, SubmitError};
+#[cfg(target_os = "macos")]
+use localhouse_rust_poc::supervisor::{
+    ResourceEnforcementMode, ResourceLimitStatus, ResourceRequirements,
+};
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
