@@ -43,6 +43,10 @@ Earlier phase reports:
 
 See [POC_P3_4_REPORT.md](docs/POC_P3_4_REPORT.md) for opt-in memory and process-count quota probes. These tests are intentionally excluded from ordinary CI stress execution and must only run on disposable Linux/Windows hosts.
 
+## Supervisor stress validation
+
+See [POC_P3_6_REPORT.md](docs/POC_P3_6_REPORT.md) for cross-platform stress coverage. CI #173 verifies 16 MiB stdout and stderr streams in one job, queue-capacity recovery after cancellation, four concurrent shutdown callers, and shutdown deadline expiry with eventual cleanup. The deadline test does not implement or prove a second hard-kill escalation stage.
+
 ## Process-tree containment
 
 See [PROCESS_TREE_POC.md](docs/PROCESS_TREE_POC.md) for the backend guarantees and test plan.
