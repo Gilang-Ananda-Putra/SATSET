@@ -55,3 +55,15 @@ systemd-run --user --scope -p Delegate=yes \
 ```
 
 The opt-in test rejects any backend other than `linux_cgroup_v2`. Its CI result is tracked separately from the already-passed single-owner run #154.
+
+
+## Execution result: concurrent/repeated owner-crash recovery PASS
+
+- Run: https://github.com/Gilang-Ananda-Putra/SATSET/actions/runs/53258776359 (CI #161).
+- Commit: `ddf0e704d0d90ad1db86ecf653f123852fdfc8dd`.
+- Dedicated delegated-cgroup job: `success`.
+- Four owner fixtures selected `linux_cgroup_v2` inside the delegated scope with `cpu memory pids` available.
+- Round 1: two concurrent owner crashes; stale sweep selected `2` groups; both delayed markers were absent.
+- Round 2: two concurrent owner crashes; stale sweep selected `4` groups; both delayed markers were absent.
+- New test result: `1 passed; 0 failed` in 5.10 seconds.
+- Overall workflow: all six jobs succeeded.
