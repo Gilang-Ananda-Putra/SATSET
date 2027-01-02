@@ -5,7 +5,9 @@ use std::{
     time::Duration,
 };
 
-use localhouse_rust_poc::supervisor::{JobStatus, ProcessSupervisor};
+use localhouse_rust_poc::supervisor::ProcessSupervisor;
+#[cfg(target_os = "linux")]
+use localhouse_rust_poc::supervisor::JobStatus;
 use tokio::time::{sleep, timeout};
 
 fn worker_path() -> PathBuf {
