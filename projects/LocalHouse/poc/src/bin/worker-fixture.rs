@@ -169,7 +169,24 @@ async fn main() -> ExitCode {
     if memory_mib > 0 {
         let mut blocks = Vec::with_capacity(memory_mib);
         for _ in 0..memory_mib {
-            let mut block = vec![0_u8; 1024 * 1024];
+            let mut block = Vec::new();
+            if let Err(error) = block.try_reserve_exact(1024 * 1024) {
+                eprintln!(
+                    "memory allocation rejected after {} MiB: {error}",
+                    blocks.len()
+                );
+                println!(
+                    "{}",
+                    json!({
+                        "probe": "memory",
+                        "allocated_mib": blocks.len(),
+                        "allocation_rejected": true
+                    })
+                );
+                let _ = std::io::stdout().flush();
+                return ExitCode::from(11);
+            }
+            block.resize(1024 * 1024, 0);
             block.iter_mut().step_by(4096).for_each(|byte| *byte = 0xA5);
             blocks.push(block);
         }

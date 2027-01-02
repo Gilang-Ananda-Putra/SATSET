@@ -391,11 +391,19 @@ async fn opt_in_memory_quota_exhaustion_is_observable() {
         limits.detail
     );
     #[cfg(windows)]
-    assert!(
-        accounting.terminated_processes.unwrap_or_default() > 0,
-        "Job Object did not account a process terminated for a limit violation: {}",
-        limits.detail
-    );
+    {
+        assert_eq!(
+            finished.exit_code,
+            Some(11),
+            "worker should report a rejected memory allocation: {}",
+            limits.detail
+        );
+        assert!(
+            accounting.peak_job_memory_bytes.unwrap_or_default() >= 900 * 1024 * 1024,
+            "Job Object peak memory did not approach the 1 GiB limit: {}",
+            limits.detail
+        );
+    }
 }
 
 #[cfg(any(target_os = "linux", windows))]
