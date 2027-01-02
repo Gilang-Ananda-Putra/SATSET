@@ -580,10 +580,10 @@ impl ProcessSupervisor {
 
         let containment = ContainmentInfo::from(tree.containment());
         #[cfg(windows)]
-        let (resource_limits, _windows_job_guard) =
+        let (mut resource_limits, _windows_job_guard) =
             apply_windows_job_limits(&child, &self.policy);
         #[cfg(not(windows))]
-        let resource_limits = apply_resource_limits(&tree, self.policy.clone()).await;
+        let mut resource_limits = apply_resource_limits(&tree, self.policy.clone()).await;
         self.update(
             id,
             None,
@@ -730,6 +730,17 @@ impl ProcessSupervisor {
             }
         };
 
+        // Read Linux cgroup counters before closing the tree, because cleanup may remove the cgroup.
+        #[cfg(target_os = "linux")]
+        if let Some(path) = tree.cgroup_path().map(Path::to_path_buf) {
+            let telemetry = read_cgroup_telemetry(&path).await;
+            resource_limits.detail.push_str("; kernel telemetry: ");
+            resource_limits.detail.push_str(&telemetry);
+            if let Some(job) = self.inner.lock().await.jobs.get_mut(&id) {
+                job.record.resource_limits = Some(resource_limits.clone());
+            }
+        }
+
         // The tree remains owned by this task across select cancellation.
         // Closing it kills any descendants even if the root exited normally.
         let cleanup_result = tree.close(&mut child).await;
@@ -833,6 +844,24 @@ async fn write_cgroup_controls(path: &Path, policy: &ResourcePolicy) -> Resource
             format!("Partial cgroup controls. Applied: {}; failed/unavailable: {}", applied_names.join(", "), failed_names.join(", "))
         },
     }
+}
+
+
+#[cfg(target_os = "linux")]
+async fn read_cgroup_telemetry(path: &Path) -> String {
+    async fn read_counter(path: &Path, name: &str) -> String {
+        match tokio::fs::read_to_string(path.join(name)).await {
+            Ok(value) => value.trim().replace('\n', ","),
+            Err(error) => format!("unavailable ({error})"),
+        }
+    }
+
+    let memory_events = read_counter(path, "memory.events").await;
+    let pids_events = read_counter(path, "pids.events").await;
+    let cpu_stat = read_counter(path, "cpu.stat").await;
+    format!(
+        "memory.events=[{memory_events}], pids.events=[{pids_events}], cpu.stat=[{cpu_stat}]"
+    )
 }
 
 
