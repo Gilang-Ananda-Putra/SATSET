@@ -699,7 +699,7 @@ async fn guardian_lease_eof_kills_worker_and_grandchild_process_group() {
 
     let mut worker = command.spawn().expect("spawn worker process group");
     let worker_pid = worker.id().expect("worker PID");
-    let mut guardian = ProcessGroupGuardian::spawn(worker_pid)
+    let mut guardian = ProcessGroupGuardian::spawn(worker_pid, Uuid::new_v4())
         .await
         .expect("guardian should join and acknowledge the worker process group");
 
