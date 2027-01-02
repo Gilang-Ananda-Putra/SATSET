@@ -1284,12 +1284,12 @@ mod resource_control_tests {
         let pids_events = ["max 3"].join("\n");
         let cpu_stat = ["usage_usec 9000", "user_usec 8000", "system_usec 1000"].join("\n");
 
-        assert_eq!(parse_cgroup_counter(memory_events, "max"), Some(4));
-        assert_eq!(parse_cgroup_counter(memory_events, "oom"), Some(2));
-        assert_eq!(parse_cgroup_counter(memory_events, "oom_kill"), Some(1));
-        assert_eq!(parse_cgroup_counter(pids_events, "max"), Some(3));
-        assert_eq!(parse_cgroup_counter(cpu_stat, "usage_usec"), Some(9000));
-        assert_eq!(parse_cgroup_counter(cpu_stat, "missing"), None);
+        assert_eq!(parse_cgroup_counter(&memory_events, "max"), Some(4));
+        assert_eq!(parse_cgroup_counter(&memory_events, "oom"), Some(2));
+        assert_eq!(parse_cgroup_counter(&memory_events, "oom_kill"), Some(1));
+        assert_eq!(parse_cgroup_counter(&pids_events, "max"), Some(3));
+        assert_eq!(parse_cgroup_counter(&cpu_stat, "usage_usec"), Some(9000));
+        assert_eq!(parse_cgroup_counter(&cpu_stat, "missing"), None);
         assert_eq!(cgroup_counter_delta(Some(8), Some(3)), Some(5));
         assert_eq!(cgroup_counter_delta(Some(2), Some(3)), None);
     }
