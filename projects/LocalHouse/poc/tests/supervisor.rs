@@ -369,6 +369,7 @@ async fn shutdown_deadline_expiry_reports_error_and_background_cleanup_finishes(
     assert_eq!(supervisor.outstanding_jobs().await, 0);
 }
 
+#[tokio::test]
 async fn resource_policy_exposes_bounded_defaults() {
     let supervisor = ProcessSupervisor::new(worker_path(), 3, 4, Duration::from_secs(5));
     let policy = supervisor.resource_policy();
