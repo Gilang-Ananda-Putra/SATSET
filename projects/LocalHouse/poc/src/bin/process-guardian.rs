@@ -18,7 +18,11 @@ fn main() -> ExitCode {
 #[cfg(unix)]
 fn run_guardian() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    if args.len() != 3 || args[0] != "--protocol=1" || args[1] != "--pgid" {
+    if args.len() != 5
+        || args[0] != "--protocol=1"
+        || args[1] != "--pgid"
+        || args[3] != "--job-id"
+    {
         eprintln!("invalid guardian arguments");
         return ExitCode::from(2);
     }
@@ -31,6 +35,10 @@ fn run_guardian() -> ExitCode {
         eprintln!("process-group id is outside the permitted range");
         return ExitCode::from(2);
     }
+    let Ok(job_id) = uuid::Uuid::parse_str(&args[4]) else {
+        eprintln!("invalid guardian job identity");
+        return ExitCode::from(2);
+    };
 
     // The parent uses CommandExt::process_group to join the worker's existing
     // group before exec. Refuse to act if the kernel reports another group.
@@ -40,7 +48,7 @@ fn run_guardian() -> ExitCode {
         return ExitCode::from(3);
     }
 
-    println!("LOCALHOUSE-PG-GUARDIAN/1 READY {pgid}");
+    println!("LOCALHOUSE-PG-GUARDIAN/1 READY {pgid} {job_id}");
     if io::stdout().flush().is_err() {
         unsafe { libc::_exit(4) };
     }
