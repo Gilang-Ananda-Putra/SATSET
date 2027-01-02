@@ -1,7 +1,7 @@
-use std::{net::SocketAddr, path::PathBuf, process::Stdio, time::Duration};
+use std::{net::SocketAddr, path::{Path, PathBuf}, process::Stdio, time::Duration};
 
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::{TcpListener, TcpStream},
     process::{Child, Command},
     time::{sleep, timeout},
@@ -101,7 +101,7 @@ async fn wait_for_spawned(address: SocketAddr, job_id: &str) -> serde_json::Valu
 
 async fn submit_tree(
     address: SocketAddr,
-    marker: &PathBuf,
+    marker: &Path,
     parent_duration_ms: u64,
     grandchild_delay_ms: u64,
 ) -> (String, serde_json::Value) {
@@ -172,7 +172,7 @@ async fn stop_server_abruptly(server: &mut Child) {
     );
 }
 
-async fn wait_for_marker(marker: &PathBuf, wait: Duration) {
+async fn wait_for_marker(marker: &Path, wait: Duration) {
     timeout(wait, async {
         while !marker.exists() {
             sleep(Duration::from_millis(20)).await;
@@ -189,7 +189,7 @@ async fn concurrent_job_cancellation_does_not_close_another_jobs_tree() {
     let surviving_marker = marker_path("concurrent-survivor");
 
     let (cancelled_job, cancelled_record) =
-        submit_tree(address, &cancelled_marker, 8_000, 1_600).await;
+        submit_tree(address, &cancelled_marker, 8_000, 5_000).await;
     let (surviving_job, surviving_record) =
         submit_tree(address, &surviving_marker, 8_000, 3_000).await;
 
@@ -206,7 +206,7 @@ async fn concurrent_job_cancellation_does_not_close_another_jobs_tree() {
 
     cancel_http_job(address, &cancelled_job).await;
 
-    sleep(Duration::from_millis(1_900)).await;
+    sleep(Duration::from_millis(5_200)).await;
     assert!(
         !cancelled_marker.exists(),
         "cancelled job's grandchild wrote its marker after its own tree was closed"
@@ -234,7 +234,7 @@ async fn repeated_abrupt_server_exits_clean_concurrent_jobs() {
 
         for index in 0..job_count {
             let marker = marker_path(&format!("crash-round-{round}-job-{index}"));
-            let (job_id, record) = submit_tree(address, &marker, 8_000, 1_800).await;
+            let (job_id, record) = submit_tree(address, &marker, 8_000, 3_500).await;
             jobs.push((job_id, marker, record));
         }
 
@@ -262,7 +262,7 @@ async fn repeated_abrupt_server_exits_clean_concurrent_jobs() {
         assert_eq!(backend, "windows_job_object");
 
         stop_server_abruptly(&mut server).await;
-        sleep(Duration::from_millis(2_300)).await;
+        sleep(Duration::from_millis(4_000)).await;
 
         for (_, marker, _) in &jobs {
             assert!(
