@@ -681,7 +681,7 @@ impl ProcessSupervisor {
         #[cfg(unix)]
         let mut process_group_guardian = if containment.backend == "unix_process_group" {
             match child.id() {
-                Some(worker_pid) => match ProcessGroupGuardian::spawn(worker_pid).await {
+                Some(worker_pid) => match ProcessGroupGuardian::spawn(worker_pid, id).await {
                     Ok(guardian) => {
                         containment.stops_on_owner_crash = true;
                         containment.owner_crash_guardian =
