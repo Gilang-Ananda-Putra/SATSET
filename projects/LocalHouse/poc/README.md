@@ -21,10 +21,13 @@ This is a development POC, not a deployable LAN server. It has no authentication
 Rust toolchain is pinned in `rust-toolchain.toml`.
 
 ```powershell
+cargo build --bins
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test --all-targets
 ```
+
+Build all binaries together. On Unix process-group fallback and macOS, the server expects `localhouse-process-guardian` alongside the worker fixture in the Cargo target output. Do not copy or deploy only the server executable.
 
 The GitHub Actions workflow runs build/lint/tests on Ubuntu, Windows, and macOS. The format check is temporarily non-blocking while the existing source is normalized; this does not mean formatting is approved.
 
@@ -53,4 +56,4 @@ A process group can be escaped by a descendant that deliberately creates a new s
 
 ## Crash recovery roadmap
 
-See [POC_P3_5_REPORT.md](docs/POC_P3_5_REPORT.md) for the P3.5 independent guardian and owner-crash recovery design. The document is a design baseline only; guardian implementation and forced owner-crash verification have not yet been completed.
+See [POC_P3_5_REPORT.md](docs/POC_P3_5_REPORT.md) for crash recovery status. P3.5.1 task-abort cleanup and P3.5.2 Unix process-group guardian lease are implemented and verified in GitHub Actions #113 and #133. Forced whole-server owner-exit tests, Windows Job Object owner-exit evidence, and Linux delegated-cgroup recovery validation remain open.
