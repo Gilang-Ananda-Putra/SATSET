@@ -746,3 +746,85 @@ async fn guardian_lease_eof_kills_worker_and_grandchild_process_group() {
         "grandchild survived after the guardian lease was closed"
     );
 }
+
+
+/// Terminating the process that owns ProcessSupervisor must trigger either the
+/// per-job Unix guardian lease or the native Windows Job Object kill-on-close.
+#[cfg(any(unix, windows))]
+#[tokio::test]
+async fn abrupt_owner_process_exit_stops_worker_and_grandchild() {
+    use std::process::Stdio;
+    use tokio::{
+        io::{AsyncBufReadExt, BufReader},
+        process::Command,
+    };
+
+    let marker = marker_path("owner-process-exit");
+    let mut owner = Command::new(env!("CARGO_BIN_EXE_localhouse-owner-crash-fixture"));
+    owner
+        .arg(&marker)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut owner = owner.spawn().expect("spawn disposable supervisor owner");
+    let stdout = owner.stdout.take().expect("owner readiness stdout");
+    let mut reader = BufReader::new(stdout);
+    let mut line = String::new();
+
+    let readiness = timeout(Duration::from_secs(12), reader.read_line(&mut line))
+        .await
+        .expect("owner should report that its worker and grandchild are active");
+    assert!(readiness.expect("read owner readiness") > 0, "owner exited before readiness");
+
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    assert!(
+        fields.len() == 4
+            && fields[0] == "LOCALHOUSE-OWNER-CRASH/1"
+            && fields[1] == "READY",
+        "invalid owner readiness response: {line:?}"
+    );
+    let backend = fields[2];
+
+    #[cfg(target_os = "linux")]
+    if backend == "linux_cgroup_v2" {
+        let status = timeout(Duration::from_secs(8), owner.wait())
+            .await
+            .expect("cgroup safe-skip fixture should finish cleanup")
+            .expect("wait for cgroup safe-skip fixture");
+        assert!(status.success(), "cgroup safe-skip fixture failed: {status}");
+        assert!(
+            marker.exists(),
+            "safe-skip path should let the bounded grandchild marker complete"
+        );
+        let _ = std::fs::remove_file(&marker);
+        println!("SKIP: delegated cgroup v2 owner-crash recovery is a separate host-specific test");
+        return;
+    }
+
+    #[cfg(windows)]
+    assert_eq!(backend, "windows_job_object");
+    #[cfg(target_os = "macos")]
+    assert_eq!(backend, "unix_process_group");
+    #[cfg(target_os = "linux")]
+    assert_eq!(backend, "unix_process_group");
+
+    // This is deliberately a hard process termination, not HTTP cancellation,
+    // graceful shutdown, or dropping an in-process supervisor future.
+    owner.kill().await.expect("forcibly terminate supervisor owner process");
+    let owner_status = timeout(Duration::from_secs(5), owner.wait())
+        .await
+        .expect("owner process should terminate")
+        .expect("wait for terminated owner");
+    assert!(
+        !owner_status.success(),
+        "owner process should not finish gracefully: {owner_status}"
+    );
+
+    sleep(Duration::from_millis(2_500)).await;
+    assert!(
+        !marker.exists(),
+        "worker grandchild survived abrupt owner process termination using backend {backend}"
+    );
+}
