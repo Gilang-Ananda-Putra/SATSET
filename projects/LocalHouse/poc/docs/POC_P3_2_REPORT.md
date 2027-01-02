@@ -53,6 +53,6 @@ Jalankan hanya pada mesin disposable yang memiliki RAM dan kapasitas proses mema
 - [ ] Membuktikan memory, CPU, dan PID enforcement dengan counter/telemetry OS pada Linux.
 - [ ] Membuktikan Job Object enforcement pada Windows runner/host yang mendukung nested jobs.
 - [ ] Membuktikan batas RLIMIT_CPU pada macOS menggunakan child fixture dengan limit uji yang dapat dikonfigurasi.
-- [ ] Menambahkan strict mode yang menolak worker release bila hard limits wajib tidak aktif.
+- [x] Strict mode yang menolak worker release bila hard limits wajib tidak aktif ditambahkan pada tindak lanjut POC-P3.3.
 
-**Kesimpulan:** P3.2 menyediakan harness untuk resource probes dan capability reporting. Fase ini belum boleh dinyatakan sebagai bukti lengkap bahwa seluruh kuota resource ditegakkan di ketiga OS. Verifikasi kernel/OS nyata dan strict enforcement masih menjadi pekerjaan lanjutan.
+**Kesimpulan:** P3.2 menyediakan harness untuk resource probes dan capability reporting. Strict mode kemudian ditambahkan pada [POC-P3.3](POC_P3_3_REPORT.md). Fase ini tetap belum menjadi bukti lengkap bahwa seluruh kuota resource ditegakkan di ketiga OS. Verifikasi kernel/OS nyata masih menjadi pekerjaan lanjutan pada POC-P3.4.
