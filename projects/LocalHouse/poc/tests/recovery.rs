@@ -372,3 +372,129 @@ async fn opt_in_linux_cgroup_owner_crash_recovery_is_swept_on_startup() {
     );
     let _ = std::fs::remove_file(marker);
 }
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn opt_in_linux_cgroup_concurrent_repeated_owner_crashes_are_swept() {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    const OWNERS_PER_ROUND: usize = 2;
+    const CRASH_ROUNDS: usize = 2;
+
+    if std::env::var("LOCALHOUSE_RUN_CGROUP_RECOVERY").as_deref() != Ok("1") {
+        println!(
+            "SKIP: set LOCALHOUSE_RUN_CGROUP_RECOVERY=1 inside a delegated cgroup v2 scope to run this host-specific test"
+        );
+        return;
+    }
+
+    for round in 0..CRASH_ROUNDS {
+        let mut owners: Vec<(Child, PathBuf)> = Vec::with_capacity(OWNERS_PER_ROUND);
+
+        for owner_index in 0..OWNERS_PER_ROUND {
+            let marker = marker_path(&format!(
+                "delegated-cgroup-round-{round}-owner-{owner_index}"
+            ));
+            let mut command =
+                Command::new(env!("CARGO_BIN_EXE_localhouse-owner-crash-fixture"));
+            command
+                .arg(&marker)
+                .arg("--force-cgroup-owner-crash")
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .kill_on_drop(true);
+            let mut owner = command
+                .spawn()
+                .expect("spawn concurrent delegated-cgroup supervisor owner");
+
+            let stdout = owner.stdout.take().expect("owner readiness stdout");
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            let readiness = timeout(Duration::from_secs(12), reader.read_line(&mut line))
+                .await
+                .expect("owner should report an active cgroup-backed worker and grandchild");
+            assert!(
+                readiness.expect("read owner readiness") > 0,
+                "owner exited before readiness in round {round}, owner {owner_index}"
+            );
+
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            assert!(
+                fields.len() == 4
+                    && fields[0] == "LOCALHOUSE-OWNER-CRASH/1"
+                    && fields[1] == "READY",
+                "invalid owner readiness response in round {round}, owner {owner_index}: {line:?}"
+            );
+            assert_eq!(
+                fields[2], "linux_cgroup_v2",
+                "delegated-cgroup crash test must not pass on process-group fallback"
+            );
+
+            let current_cgroup = std::fs::read_to_string("/proc/self/cgroup")
+                .expect("read current test process cgroup membership");
+            let unified_path = current_cgroup
+                .lines()
+                .find_map(|entry| entry.strip_prefix("0::"))
+                .expect("process must belong to a unified cgroup v2 hierarchy");
+            let scope_path = Path::new("/sys/fs/cgroup")
+                .join(unified_path.trim_start_matches('/'));
+            let controllers = std::fs::read_to_string(scope_path.join("cgroup.controllers"))
+                .expect("read delegated scope controllers");
+            println!(
+                "LOCALHOUSE-CGROUP-RECOVERY/2 round={round} owner={owner_index} backend={} scope={} controllers={}",
+                fields[2],
+                scope_path.display(),
+                controllers.trim()
+            );
+
+            owners.push((owner, marker));
+        }
+
+        // All owners are ready before any is terminated, so every crash round
+        // exercises concurrent cgroup-backed worker trees.
+        for (owner, _) in &mut owners {
+            owner
+                .kill()
+                .await
+                .expect("forcibly terminate concurrent supervisor owner");
+        }
+        for (owner, _) in &mut owners {
+            let status = timeout(Duration::from_secs(5), owner.wait())
+                .await
+                .expect("owner process should terminate")
+                .expect("wait for terminated owner");
+            assert!(
+                !status.success(),
+                "owner should not finish gracefully after forced termination: {status}"
+            );
+        }
+
+        let selected = child_tree::linux::sweep_stale_cgroups()
+            .expect("sweep stale delegated cgroups after concurrent owner crashes");
+        assert!(
+            selected >= OWNERS_PER_ROUND,
+            "expected at least {OWNERS_PER_ROUND} stale cgroups after concurrent owner crashes, selected {selected}"
+        );
+
+        sleep(Duration::from_millis(2_500)).await;
+        for (_, marker) in &owners {
+            assert!(
+                !marker.exists(),
+                "grandchild survived delegated-cgroup recovery in round {round}: {}",
+                marker.display()
+            );
+            let _ = std::fs::remove_file(marker);
+        }
+
+        println!(
+            "PASS: delegated-cgroup crash round {round} recovered {selected} stale group(s) from {OWNERS_PER_ROUND} concurrent owner crashes"
+        );
+    }
+
+    println!(
+        "PASS: concurrent/repeated delegated-cgroup recovery completed across {CRASH_ROUNDS} rounds and {} forced owner crashes",
+        OWNERS_PER_ROUND * CRASH_ROUNDS
+    );
+}
+
