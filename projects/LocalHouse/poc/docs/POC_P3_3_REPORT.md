@@ -101,7 +101,7 @@ Format audit workflow saat ini masih non-blocking. Status sukses pada step forma
 - [x] Unit test mencakup kondisi applied, unavailable, failed, not-supported, parsial, dan requirement kosong.
 - [x] Integration test platform-specific ditambahkan untuk macOS.
 - [ ] Verifikasi telemetry OS-level dan stress exhaustion nyata (dilanjutkan pada POC-P3.4).
-- [x] CI run [#86](https://github.com/Gilang-Ananda-Putra/SATSET/actions/runs/53231873297) lulus pada Ubuntu, Windows, dan macOS (Clippy serta Tests).
+- [x] CI run [#88](https://github.com/Gilang-Ananda-Putra/SATSET/actions/runs/53232053257) lulus pada Ubuntu, Windows, dan macOS (Clippy serta Tests), termasuk validasi penutupan kanal release pada Strict rejection.
 
 ## Kesimpulan
 
