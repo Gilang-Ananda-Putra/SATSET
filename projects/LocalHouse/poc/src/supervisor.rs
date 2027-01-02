@@ -233,6 +233,27 @@ impl ProcessSupervisor {
         ]).await
     }
 
+    /// POC-only bounded resource stress probe. Callers must opt in explicitly.
+    pub async fn submit_resource_probe(
+        &self,
+        memory_mib: usize,
+        cpu_burn_ms: u64,
+        child_probe_count: usize,
+    ) -> Result<JobRecord, SubmitError> {
+        if memory_mib > 4096 || cpu_burn_ms > 10_000 || child_probe_count > 256
+            || (memory_mib == 0 && cpu_burn_ms == 0 && child_probe_count == 0)
+        {
+            return Err(SubmitError::InvalidDuration);
+        }
+        self.submit_args(vec![
+            "--memory-mib".into(), memory_mib.to_string(),
+            "--cpu-burn-ms".into(), cpu_burn_ms.to_string(),
+            "--child-probe-count".into(), child_probe_count.to_string(),
+            "--duration-ms".into(), "100".into(),
+            "--steps".into(), "1".into(),
+        ]).await
+    }
+
     pub async fn submit_tree_probe(
         &self,
         marker_path: PathBuf,
