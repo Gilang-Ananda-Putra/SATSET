@@ -129,7 +129,7 @@ A Windows-only regular integration test runs a bounded probe (8 MiB, 200 ms CPU 
 - [x] Capture accounting before process-tree cleanup and Job Object handle release.
 - [x] Expose the snapshot as backward-compatible structured JSON.
 - [x] Add a bounded Windows integration test for accounting values.
-- [ ] Verify the Windows integration test in GitHub Actions.
+- [x] Verify the Windows integration test in GitHub Actions (CI #98: Windows, macOS, and Ubuntu passed; the Windows accounting integration test passed).
 - [ ] Run opt-in memory/process-count quota exhaustion probes on a disposable Windows host.
 
 This accounting provides OS-reported usage evidence. It does not by itself prove that each quota caused a particular worker termination; that requires the separate opt-in exhaustion probes and correlated exit/limit evidence.
