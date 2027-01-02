@@ -39,7 +39,7 @@ mod unix {
         /// child-tree creates a new Unix process group led by the worker, so the
         /// worker PID is the process-group ID. The worker must still be behind
         /// its start gate while this guardian joins and acknowledges readiness.
-        pub async fn spawn(worker_pid: u32) -> io::Result<Self> {
+        pub async fn spawn(worker_pid: u32, job_id: uuid::Uuid) -> io::Result<Self> {
             let pgid = i32::try_from(worker_pid)
                 .ok()
                 .filter(|value| *value > 1)
@@ -51,6 +51,8 @@ mod unix {
                 .arg("--protocol=1")
                 .arg("--pgid")
                 .arg(pgid.to_string())
+                .arg("--job-id")
+                .arg(job_id.to_string())
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())
                 .stderr(std::process::Stdio::null())
@@ -69,7 +71,7 @@ mod unix {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
             let ready = timeout(READY_TIMEOUT, reader.read_line(&mut line)).await;
-            let expected = format!("{PROTOCOL_READY_PREFIX}{pgid}");
+            let expected = format!("{PROTOCOL_READY_PREFIX}{pgid} {job_id}");
             match ready {
                 Ok(Ok(read)) if read > 0 && line.trim_end() == expected => {
                     drop(reader);
