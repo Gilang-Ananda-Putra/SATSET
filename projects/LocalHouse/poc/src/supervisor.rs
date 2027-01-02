@@ -580,7 +580,7 @@ impl ProcessSupervisor {
 
         let containment = ContainmentInfo::from(tree.containment());
         #[cfg(windows)]
-        let (mut resource_limits, _windows_job_guard) =
+        let (resource_limits, _windows_job_guard) =
             apply_windows_job_limits(&child, &self.policy);
         #[cfg(not(windows))]
         let mut resource_limits = apply_resource_limits(&tree, self.policy.clone()).await;
