@@ -20,12 +20,39 @@ async fn main() -> ExitCode {
     let mut flood_stderr_bytes = 0_usize;
     let mut flood_stdout_bytes = 0_usize;
     let mut wait_for_release = false;
+    let mut memory_mib = 0_usize;
+    let mut cpu_burn_ms = 0_u64;
+    let mut child_probe_count = 0_usize;
 
     let mut args = env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--wait-for-release" => {
                 wait_for_release = true;
+            }
+            "--memory-mib" => {
+                let Some(value) = args.next().and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("invalid --memory-mib");
+                    return ExitCode::from(2);
+                };
+                if value > 4096 { eprintln!("--memory-mib exceeds fixture safety ceiling"); return ExitCode::from(2); }
+                memory_mib = value;
+            }
+            "--cpu-burn-ms" => {
+                let Some(value) = args.next().and_then(|v| v.parse::<u64>().ok()) else {
+                    eprintln!("invalid --cpu-burn-ms");
+                    return ExitCode::from(2);
+                };
+                if value > 10_000 { eprintln!("--cpu-burn-ms exceeds fixture safety ceiling"); return ExitCode::from(2); }
+                cpu_burn_ms = value;
+            }
+            "--child-probe-count" => {
+                let Some(value) = args.next().and_then(|v| v.parse::<usize>().ok()) else {
+                    eprintln!("invalid --child-probe-count");
+                    return ExitCode::from(2);
+                };
+                if value > 256 { eprintln!("--child-probe-count exceeds fixture safety ceiling"); return ExitCode::from(2); }
+                child_probe_count = value;
             }
             "--duration-ms" => {
                 let Some(value) = args.next().and_then(|v| v.parse::<u64>().ok()) else {
@@ -103,6 +130,44 @@ async fn main() -> ExitCode {
                 return ExitCode::from(8);
             }
         }
+    }
+
+    if memory_mib > 0 {
+        let mut blocks = Vec::with_capacity(memory_mib);
+        for _ in 0..memory_mib {
+            let mut block = vec![0_u8; 1024 * 1024];
+            block.iter_mut().step_by(4096).for_each(|byte| *byte = 0xA5);
+            blocks.push(block);
+        }
+        println!("{}", json!({"probe":"memory","allocated_mib":blocks.len()}));
+        let _ = std::io::stdout().flush();
+        std::hint::black_box(&blocks);
+    }
+    if cpu_burn_ms > 0 {
+        let until = std::time::Instant::now() + Duration::from_millis(cpu_burn_ms);
+        let mut value = 0_u64;
+        while std::time::Instant::now() < until { value = value.wrapping_mul(1664525).wrapping_add(1013904223); }
+        println!("{}", json!({"probe":"cpu","elapsed_ms":cpu_burn_ms,"checksum":value}));
+        let _ = std::io::stdout().flush();
+    }
+    if child_probe_count > 0 {
+        let executable = env::current_exe().expect("worker executable path");
+        let mut children = Vec::new();
+        for _ in 0..child_probe_count {
+            match Command::new(&executable).arg("--duration-ms").arg("30000").arg("--steps").arg("1")
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() {
+                Ok(child) => children.push(child),
+                Err(error) => {
+                    println!("{}", json!({"probe":"processes","spawned":children.len(),"spawn_error":error.to_string()}));
+                    let _ = std::io::stdout().flush();
+                    for mut child in children { let _ = child.kill(); let _ = child.wait(); }
+                    return ExitCode::SUCCESS;
+                }
+            }
+        }
+        println!("{}", json!({"probe":"processes","spawned":children.len()}));
+        let _ = std::io::stdout().flush();
+        for mut child in children { let _ = child.kill(); let _ = child.wait(); }
     }
 
     if let Some((path, delay)) = grandchild_mode {
